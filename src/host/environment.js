@@ -706,16 +706,14 @@
           return;
         }
 
-        if (released) {
-          return;
-        }
         if (baseScan === 0) {
           return;
         }
         if (extended) {
           this.pushBufferedKeyEntry(0, 0xe0, controlKeys, false, 1);
         }
-        this.pushBufferedKeyEntry(0, baseScan, controlKeys, false, 1);
+        // Raw mode reports both make and break codes, including the E0 prefix.
+        this.pushBufferedKeyEntry(0, baseScan | (released ? 0x80 : 0), controlKeys, false, 1);
         this.wakeExecution();
         this.wakeHostSiblingThreads(true);
       },

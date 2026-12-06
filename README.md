@@ -74,3 +74,12 @@ CPU instruction, FPU and KolibriOS syscall coverage is incomplete. The demo URL,
 page names, `.kex` paths and SDK-facing interfaces are kept stable. An available
 web page is not proof that every KolibriOS application runs correctly; binary
 execution and hardware compatibility were not tested during documentation work.
+
+### Bundled compatibility smoke test
+
+Run `node tools/autotest-bundled-compatibility.js` from a fresh checkout. The
+runner extracts four bundled apps into a temporary directory, then checks
+CALC through mouse and keyboard, extended keys in SCANCODE, the F2 game
+shortcut in LINES, the ZKEY window, and CPU cache and timer behavior. No
+external Kolibri root or separate compiler is required. This is a regression
+baseline, not a count of the working system calls or applications.
