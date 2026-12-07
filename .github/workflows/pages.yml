@@ -26,6 +26,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Check out the tested KStudio editor
+        uses: actions/checkout@v5
+        with:
+          repository: paulcodeman/kstudio
+          ref: 1c680d42446649d56814b6a788ecec65c511a873
+          path: kstudio-source
+          persist-credentials: false
+
       - name: Configure Pages
         uses: actions/configure-pages@v5
         with:
@@ -37,6 +45,15 @@ jobs:
           mkdir -p dist
           cp *.html dist/
           cp -R src ide assets_kolibrios dist/
+          mkdir -p dist/kstudio
+          cp -R kstudio-source/{24,img,js,style} dist/kstudio/
+          sed -e 's/<html data-theme/<html data-static="true" data-theme/' \
+              -e 's|https://paulcodeman.github.io/kolibrios-web-emulator/apps.html|../apps.html|' \
+              kstudio-source/index.htm > dist/kstudio/index.html
+          grep -q 'data-static="true"' dist/kstudio/index.html
+          grep -q 'href="../apps.html"' dist/kstudio/index.html
+          cp dist/kstudio/index.html dist/kstudio/index.htm
+          git -C kstudio-source rev-parse HEAD > dist/kstudio/version.txt
           touch dist/.nojekyll
 
       - name: Upload Pages artifact

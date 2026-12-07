@@ -406,7 +406,11 @@
   }
 
   function supportsHandlePersistence() {
-    return typeof indexedDB !== "undefined";
+    try {
+      return typeof indexedDB !== "undefined";
+    } catch (_err) {
+      return false;
+    }
   }
 
   function openHandleDb() {

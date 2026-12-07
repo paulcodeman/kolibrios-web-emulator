@@ -1295,11 +1295,8 @@
     }
 
     loadPersistedCpuBackendMode() {
-      if (typeof localStorage === "undefined") {
-        return "";
-      }
       try {
-        const raw = localStorage.getItem(this.cpuBackendStorageKey || "kosemu.cpuBackendMode");
+        const raw = globalThis.localStorage?.getItem(this.cpuBackendStorageKey || "kosemu.cpuBackendMode");
         if (!raw) {
           return "";
         }
@@ -1310,11 +1307,8 @@
     }
 
     persistCpuBackendMode(mode) {
-      if (typeof localStorage === "undefined") {
-        return;
-      }
       try {
-        localStorage.setItem(this.cpuBackendStorageKey || "kosemu.cpuBackendMode", this.normalizeCpuBackendMode(mode));
+        globalThis.localStorage?.setItem(this.cpuBackendStorageKey || "kosemu.cpuBackendMode", this.normalizeCpuBackendMode(mode));
       } catch (_err) {
         // Ignore storage failures; runtime selection still applies for this session.
       }
