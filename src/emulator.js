@@ -4336,6 +4336,24 @@ class Emulator {
   }
 
   scheduleStep(delay) {
+    // Browsers and Node timers cannot safely represent a delay above 2^31 - 1 ms.
+    const maxTimeout = 0x7fffffff;
+    if (delay > maxTimeout) {
+      const deadline = this.getWallClockMs() + delay;
+      const arm = (remaining) => {
+        this.timerKind = "timeout";
+        this.timer = setTimeout(() => {
+          this.timer = null;
+          this.timerKind = "";
+          if (!this.running) return;
+          const left = deadline - this.getWallClockMs();
+          if (left > 0) arm(left);
+          else this.step();
+        }, Math.min(remaining, maxTimeout));
+      };
+      arm(delay);
+      return;
+    }
     if (delay > 0 || !this.useImmediateScheduler) {
       this.timerKind = "timeout";
       this.timer = setTimeout(() => {

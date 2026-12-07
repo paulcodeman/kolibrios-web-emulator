@@ -2154,7 +2154,7 @@
         if (ticks === 0) {
           return;
         }
-        const delay = Math.min(ticks * 10, 1000);
+        const delay = ticks * 10;
         this.requestYield(delay, "sleep");
       },
 
