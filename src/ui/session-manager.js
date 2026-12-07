@@ -3,7 +3,7 @@
   const { Emulator } = KosEmu.emu;
   const { parseKex } = KosEmu.core.loader;
   const { createSurface } = KosEmu.gfx.surface;
-  const { getDefaultSkin } = KosEmu.gfx.kolibriSkin;
+  const { getDefaultSkin, renderSkinChrome: paintSkinChrome } = KosEmu.gfx.kolibriSkin;
   const { getTextInfoFromString, measureKolibriText, drawKolibriText } = KosEmu.gfx.kolibriText;
   const keyboard = KosEmu.ui.keyboard || {};
   const sessionShared = KosEmu.ui && KosEmu.ui.sessionShared;
@@ -165,28 +165,6 @@
       for (let xx = x0; xx < x1; xx += 1) {
         surface.buffer32[row + xx] = packed;
       }
-    }
-  }
-
-  function drawSurfaceBitmap(surface, bitmap, x, y, limitWidth) {
-    if (!bitmap) {
-      return;
-    }
-    const drawWidth = limitWidth > 0 ? Math.min(bitmap.width, limitWidth) : bitmap.width;
-    for (let yy = 0; yy < bitmap.height; yy += 1) {
-      const row = yy * bitmap.width;
-      for (let xx = 0; xx < drawWidth; xx += 1) {
-        surface.setPixel((x + xx) | 0, (y + yy) | 0, bitmap.pixels[row + xx] >>> 0, 255);
-      }
-    }
-  }
-
-  function drawSurfaceBitmapTiled(surface, bitmap, x, y, width) {
-    if (!bitmap || width <= 0) {
-      return;
-    }
-    for (let offset = 0; offset < width; offset += bitmap.width) {
-      drawSurfaceBitmap(surface, bitmap, x + offset, y, width - offset);
     }
   }
 
@@ -461,85 +439,13 @@
     };
   }
 
-  function drawTitleTextToSurface(surface, skin, title, windowWidth) {
-    const text = String(title || "");
-    if (!text || !skin) {
-      return;
-    }
-    const colorBytes = skin.colorTableBytes || new Uint8Array(0);
-    const view = colorBytes.length >= 20
-      ? new DataView(colorBytes.buffer, colorBytes.byteOffset, colorBytes.byteLength)
-      : null;
-    const color = view ? (view.getUint32(16, true) & 0x00ffffff) : 0xffffff;
-    const marginLeft = skin.margins ? (skin.margins.left | 0) : 4;
-    const marginRight = skin.margins ? (skin.margins.right | 0) : 4;
-    const availableWidth = Math.max(0, (windowWidth | 0) - marginLeft - marginRight);
-    if (availableWidth <= 0) {
-      return;
-    }
-    let visible = text;
-    let textInfo = getTextInfoFromString(visible, 0);
-    const maxChars = Math.max(1, Math.floor(availableWidth / Math.max(1, textInfo.cellWidth)));
-    if (visible.length > maxChars) {
-      visible = visible.slice(0, maxChars);
-      textInfo = getTextInfoFromString(visible, 0);
-    }
-    const metrics = measureKolibriText(textInfo, 1);
-    const marginTop = skin.margins ? (skin.margins.top | 0) : 3;
-    const marginBottom = skin.margins ? (skin.margins.bottom | 0) : 3;
-    const availableHeight = Math.max(1, (skin.height | 0) - marginTop - marginBottom);
-    const y = marginTop + Math.max(0, Math.floor((availableHeight - metrics.height) / 2));
-    drawKolibriText(surface, marginLeft, y, color, textInfo, 1);
-  }
-
   function renderSkinChrome(surface, emulator, title, width, height, active, pressedButton) {
-    const skin = emulator && emulator.skin ? emulator.skin : getDefaultSkin();
-    if (!skin) {
-      return false;
-    }
-    const palette = active === false ? (skin.inactive || skin.active) : (skin.active || skin.inactive);
-    const bitmaps = active === false ? skin.bitmaps.inactive : skin.bitmaps.active;
-    const outer = palette && palette.outer !== undefined ? (palette.outer >>> 0) : 0x404040;
-    const frame = palette && palette.frame !== undefined ? (palette.frame >>> 0) : 0x808080;
-    const inner = palette && palette.inner !== undefined ? (palette.inner >>> 0) : 0xffffff;
-    fillSurfaceRect(surface, 0, 0, width, 1, outer, 255);
-    fillSurfaceRect(surface, 0, 0, 1, height, outer, 255);
-    fillSurfaceRect(surface, width - 1, 0, 1, height, outer, 255);
-    fillSurfaceRect(surface, 0, height - 1, width, 1, outer, 255);
-    for (let inset = 1; inset <= 3; inset += 1) {
-      const w0 = width - inset * 2;
-      const h0 = height - inset * 2;
-      if (w0 <= 0 || h0 <= 0) {
-        break;
-      }
-      fillSurfaceRect(surface, inset, inset, w0, 1, frame, 255);
-      fillSurfaceRect(surface, inset, inset, 1, h0, frame, 255);
-      fillSurfaceRect(surface, inset + w0 - 1, inset, 1, h0, frame, 255);
-      fillSurfaceRect(surface, inset, inset + h0 - 1, w0, 1, frame, 255);
-    }
-    if (height > (skin.height | 0) + 4 && width > 8) {
-      const clientX = 4;
-      const clientY = skin.height | 0;
-      const clientW = width - 8;
-      const clientH = height - (skin.height | 0) - 4;
-      fillSurfaceRect(surface, clientX, clientY, clientW, 1, inner, 255);
-      fillSurfaceRect(surface, clientX, clientY, 1, clientH, inner, 255);
-      fillSurfaceRect(surface, clientX + clientW - 1, clientY, 1, clientH, inner, 255);
-      fillSurfaceRect(surface, clientX, clientY + clientH - 1, clientW, 1, inner, 255);
-    }
-    const leftWidth = bitmaps && bitmaps.left ? (bitmaps.left.width | 0) : 0;
-    const operWidth = bitmaps && bitmaps.oper ? (bitmaps.oper.width | 0) : 0;
-    if (bitmaps && bitmaps.left) {
-      drawSurfaceBitmap(surface, bitmaps.left, 0, 0, width);
-    }
-    const middleWidth = Math.max(0, width - leftWidth - operWidth);
-    if (bitmaps && bitmaps.base && middleWidth > 0) {
-      drawSurfaceBitmapTiled(surface, bitmaps.base, leftWidth, 0, middleWidth);
-    }
-    if (bitmaps && bitmaps.oper) {
-      drawSurfaceBitmap(surface, bitmaps.oper, Math.max(0, width - operWidth), 0, width);
-    }
-    drawTitleTextToSurface(surface, skin, title, width);
+    const skin = emulator?.skin || getDefaultSkin();
+    const target = {
+      setPixel: (x, y, color, alpha) => surface.setPixel(x, y, color, alpha),
+      fillRect: (x, y, w, h, color, alpha) => fillSurfaceRect(surface, x, y, w, h, color, alpha)
+    };
+    if (!paintSkinChrome(target, skin, title, width, height, active)) return false;
     if (pressedButton) {
       const button = pressedButton === "close"
         ? getSkinButtonRect(skin.buttons && skin.buttons.close, width)

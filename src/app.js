@@ -30,7 +30,13 @@
       }
 
       if (nativeRun) {
-        KosEmu.ui.mountKStudioRunRoot?.(app);
+        try {
+          KosEmu.ui.mountKStudioRunRoot?.(app, params.get("kstudio-skin"));
+        } catch (error) {
+          app.log("KStudio skin error: " + error.message);
+          app.setStatus(error.message);
+          return;
+        }
       }
       if (params.has("ide")) {
         document.body.classList.add("ide-mode");

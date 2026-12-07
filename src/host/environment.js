@@ -828,45 +828,12 @@
           return;
         }
 
-        const baseColor = (button.color || this.getUiColor(24, 0xd0d0d0)) & 0x00ffffff;
-        const lightColor = this.getUiColor(12, this.shadeColor(baseColor, 24));
-        const darkColor = this.getUiColor(8, this.shadeColor(baseColor, -28));
-        const borderColor = this.getUiColor(0, this.shadeColor(baseColor, -48));
         const pressed =
           !button.noPressFrame &&
           (button.serial >>> 0) === (this.activeButtonSerial >>> 0) &&
           (this.mouseButtons & 0x1f) !== 0;
-        const bodyColor = pressed ? this.shadeColor(baseColor, -10) : baseColor;
-
-        if (this.buttonStyle === 0) {
-          this.fillRect(x, y, width, height, bodyColor);
-          this.fillRect(x, y, width, 1, pressed ? darkColor : borderColor);
-          this.fillRect(x, y, 1, height, pressed ? darkColor : borderColor);
-          this.fillRect(x + width - 1, y, 1, height, darkColor);
-          this.fillRect(x, y + height - 1, width, 1, darkColor);
-          return;
-        }
-
-        this.fillRect(x, y, width, height, borderColor);
-        this.fillRect(x + 1, y + 1, Math.max(0, width - 2), Math.max(0, height - 2), bodyColor);
-
-        const outerTop = pressed ? darkColor : lightColor;
-        const outerBottom = pressed ? lightColor : darkColor;
-        this.fillRect(x, y, width, 1, outerTop);
-        this.fillRect(x, y, 1, height, outerTop);
-        this.fillRect(x + width - 1, y, 1, height, outerBottom);
-        this.fillRect(x, y + height - 1, width, 1, outerBottom);
-
-        if (width > 3 && height > 3) {
-          const innerLight = this.shadeColor(lightColor, 10);
-          const innerDark = this.shadeColor(darkColor, -10);
-          const innerTop = pressed ? innerDark : innerLight;
-          const innerBottom = pressed ? innerLight : innerDark;
-          this.fillRect(x + 1, y + 1, width - 2, 1, innerTop);
-          this.fillRect(x + 1, y + 1, 1, height - 2, innerTop);
-          this.fillRect(x + width - 2, y + 1, 1, height - 2, innerBottom);
-          this.fillRect(x + 1, y + height - 2, width - 2, 1, innerBottom);
-        }
+        KosEmu.gfx.kolibriSkin.paintSystemButton(this.fillRect.bind(this), this.getUiColor.bind(this),
+          this.buttonStyle, x, y, width, height, button.color, pressed);
       },
 
       notifyWindowSize(width, height) {

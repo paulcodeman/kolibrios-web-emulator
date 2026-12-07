@@ -76,11 +76,25 @@
     }
   }
 
-  function mountRunRoot(app) {
+  function mountRunRoot(app, skinId) {
     const { KosEmu } = globalThis;
     const manifest = KosEmu.assets?.builtinKolibriRoot;
     if (!manifest) throw new Error("Bundled KolibriOS filesystem is missing.");
+    const path = "/sys/KSTUDIO.SKN";
+    let skin = null;
+    if (skinId !== null && skinId !== undefined && skinId !== "") {
+      const index = Number(skinId);
+      skin = /^\d{1,3}$/.test(skinId) ? KosEmu.assets?.kstudioSkins?.[index] : null;
+      if (!skin) throw new Error("Requested KolibriOS skin is unavailable.");
+    }
     app.browserFsRoot = KosEmu.ui.bundledRoot.createBundledRoot(manifest, { persistent: false });
+    if (skin) {
+      const data = Uint8Array.from(atob(skin.base64), ch => ch.charCodeAt(0));
+      if (app.browserFsRoot.mutationProvider("create-file", path, {data}).errorCode ||
+          app.sessionManager.setSystemSkinPath(path) !== 0) {
+        throw new Error("Could not activate the selected KolibriOS skin.");
+      }
+    }
     app.updateFsRootStatus();
   }
 
@@ -98,7 +112,7 @@
       try {
         const buffer = await compile(app, data);
         if (data.run) {
-          mountRunRoot(app);
+          mountRunRoot(app, new URL(location.href).searchParams.get("kstudio-skin"));
           app.loadImageFromBuffer("app.kex", buffer, "Built by C--");
           app.launchCurrentImage();
           reply({ ok: true });

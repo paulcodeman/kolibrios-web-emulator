@@ -38,7 +38,7 @@ def check_sha(data, expected, label):
         raise ValueError(f"{label} changed; don't deploy an untested toolchain.")
 
 
-def extract_iso(iso_path):
+def extract_iso(iso_path, skins=None):
     library = ctypes.util.find_library("archive")
     if not library:
         raise RuntimeError("libarchive is required to read the pinned ISO")
@@ -62,14 +62,19 @@ def extract_iso(iso_path):
         files = {}
         entry = ptr()
         while next_header(handle, ctypes.byref(entry)) == 0:
-            name = get_path(entry).decode("utf-8").lower()
-            if name not in ISO_FILES:
+            original = get_path(entry).decode("utf-8")
+            name = original.lower()
+            skin = skins is not None and name.startswith("kolibrios/res/skins/") and name.endswith(".skn")
+            if name not in ISO_FILES and not skin:
                 continue
             buf = ctypes.create_string_buffer(1024 * 1024)
             count = read(handle, buf, len(buf))
             if count <= 0 or count >= len(buf):
                 raise ValueError(f"Unexpected size of {name}")
-            files[name] = buf.raw[:count]
+            if skin:
+                skins[Path(original).name] = buf.raw[:count]
+            else:
+                files[name] = buf.raw[:count]
         if files.keys() != ISO_FILES.keys():
             raise ValueError("Pinned ISO toolchain files not found")
         return files
@@ -88,6 +93,15 @@ def get_console(bundle):
     return data
 
 
+def write_skins(dst, skins):
+    if not skins:
+        raise ValueError("Pinned ISO has no KolibriOS skins")
+    rows = [{"name": fn[:-4], "base64": base64.b64encode(data).decode("ascii")}
+            for fn, data in sorted(skins.items(), key=lambda row: row[0].lower())]
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text("globalThis.KosEmu.assets ??= {};\nglobalThis.KosEmu.assets.kstudioSkins = " + json.dumps(rows, separators=(",", ":")) + ";\n")
+
+
 def pack(args):
     iso = args.iso
     if not iso.exists():
@@ -96,7 +110,10 @@ def pack(args):
         iso.parent.mkdir(parents=True, exist_ok=True)
         iso.write_bytes(payload)
     check_sha(iso.read_bytes(), ISO_SHA256, "KolibriOS ISO")
-    inputs = extract_iso(iso)
+    skins = {} if args.skins else None
+    inputs = extract_iso(iso, skins)
+    if args.skins:
+        write_skins(args.skins, skins)
     files = {path: inputs[name] for name, path in ISO_FILES.items() if path}
     files["/lib/console.obj"] = get_console(args.bundle)
     pins = json.loads(SNAPSHOT.read_text())
@@ -123,5 +140,6 @@ if __name__ == "__main__":
     cli.add_argument("--bundle", type=Path, required=True)
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--license", type=Path, required=True)
+    cli.add_argument("--skins", type=Path, help="Optional JS catalog of native themes from the pinned ISO.")
     cli.add_argument("--local-headers", type=Path, help="Optional offline copy; checked against the exact same hashes.")
     pack(cli.parse_args())

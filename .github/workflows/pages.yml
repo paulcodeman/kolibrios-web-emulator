@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: paulcodeman/kstudio
-          ref: b1a3f50d6a5694e29554395243c39fce59c807b9
+          ref: 7c6cfd6194386b375a62f721e110d4c5f0dd1b4e
           path: kstudio-source
           persist-credentials: false
 
@@ -58,13 +58,16 @@ jobs:
             --iso "$RUNNER_TEMP/kstudio-kolibri.iso" \
             --bundle assets_kolibrios/builtin-root-data.js \
             --output dist/assets_kolibrios/kstudio-cmm-data.js \
+            --skins dist/assets_kolibrios/kstudio-skins.js \
             --license dist/assets_kolibrios/kstudio-cmm-COPYING.txt
           cp tools/kstudio-cmm-sources.md dist/assets_kolibrios/
+          sed -i '/<script src="src\/ui\/kstudio-cmm.js"><\/script>/i\    <script src="assets_kolibrios/kstudio-skins.js"></script>' dist/apps.html
+          test -s dist/assets_kolibrios/kstudio-skins.js
           mkdir -p dist/kstudio
           cp -R kstudio-source/{24,img,js,style} dist/kstudio/
           sed -e 's/<html data-theme/<html data-static="true" data-browser-compiler="true" data-theme/' \
               -e 's|https://paulcodeman.github.io/kolibrios-web-emulator/apps.html|../apps.html|' \
-              -e '/<script src="js\/box-visual.js"><\/script>/i\    <script src="../src/boot.js"></script>\n    <script src="../src/gfx/kolibri-font-assets.js"></script>\n    <script src="../src/gfx/kolibri-font.js"></script>' \
+              -e '/<script src="js\/box-visual.js"><\/script>/i\    <script src="../src/boot.js"></script>\n    <script src="../src/gfx/kolibri-font-assets.js"></script>\n    <script src="../src/gfx/kolibri-font.js"></script>\n    <script src="../src/vendor/lzma_worker-min.js"></script>\n    <script src="../src/format/bytes.js"></script>\n    <script src="../src/format/kex-loader.js"></script>\n    <script src="../src/gfx/kolibri-skin-assets.js"></script>\n    <script src="../src/gfx/kolibri-skin.js"></script>\n    <script src="../assets_kolibrios/kstudio-skins.js"></script>' \
               kstudio-source/index.htm > dist/kstudio/index.html
           grep -q 'data-browser-compiler="true"' dist/kstudio/index.html
           grep -q 'href="../apps.html"' dist/kstudio/index.html
