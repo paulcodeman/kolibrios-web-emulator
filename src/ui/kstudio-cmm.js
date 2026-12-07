@@ -36,7 +36,8 @@
 
   async function compile(app, request) {
     const { KosEmu } = globalThis;
-    const source = encodeGuestSource(request.source);
+    // The pinned compiler recognizes CRLF line boundaries for // comments and diagnostics.
+    const source = encodeGuestSource(request.source.replace(/\r\n|\r|\n/g, "\r\n"));
     if (!source.byteLength || source.byteLength > SOURCE_MAX) throw new Error("Source must be 1–128 KiB.");
     const files = await loadToolchain();
     const root = KosEmu.ui.bundledRoot.createBundledRoot({ label: "C-- build (memory only)", files }, { persistent: false });
@@ -75,6 +76,14 @@
     }
   }
 
+  function mountRunRoot(app) {
+    const { KosEmu } = globalThis;
+    const manifest = KosEmu.assets?.builtinKolibriRoot;
+    if (!manifest) throw new Error("Bundled KolibriOS filesystem is missing.");
+    app.browserFsRoot = KosEmu.ui.bundledRoot.createBundledRoot(manifest, { persistent: false });
+    app.updateFsRootStatus();
+  }
+
   function install(app) {
     if (window.parent === window) return;
     let used = false;
@@ -89,6 +98,7 @@
       try {
         const buffer = await compile(app, data);
         if (data.run) {
+          mountRunRoot(app);
           app.loadImageFromBuffer("app.kex", buffer, "Built by C--");
           app.launchCurrentImage();
           reply({ ok: true });
@@ -102,4 +112,5 @@
   }
 
   globalThis.KosEmu.ui.installKStudioCmm = install;
+  globalThis.KosEmu.ui.mountKStudioRunRoot = mountRunRoot;
 })();

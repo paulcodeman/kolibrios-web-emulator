@@ -15,9 +15,11 @@
   if (typeof window !== "undefined" && window.document) {
     window.addEventListener("DOMContentLoaded", () => {
       const pageConfig = window.KosEmuPageConfig || null;
-      const nativeBuild = new URLSearchParams(location.search).get("kstudio-build") === "cmm";
+      const params = new URLSearchParams(location.search);
+      const nativeBuild = params.get("kstudio-build") === "cmm";
+      const nativeRun = params.get("kstudio-run") === "1";
       const app = new App();
-      if (nativeBuild || (pageConfig && pageConfig.skipPersistedRootRestore)) {
+      if (nativeBuild || nativeRun || (pageConfig && pageConfig.skipPersistedRootRestore)) {
         app.restorePersistedRootFolder = function skipPersistedRootFolder() {};
       }
       app.start();
@@ -27,7 +29,9 @@
         return;
       }
 
-      const params = new URLSearchParams(location.search);
+      if (nativeRun) {
+        KosEmu.ui.mountKStudioRunRoot?.(app);
+      }
       if (params.has("ide")) {
         document.body.classList.add("ide-mode");
         if (!app.browserFsRoot) {
