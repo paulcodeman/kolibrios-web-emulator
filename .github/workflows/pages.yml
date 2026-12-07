@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: paulcodeman/kstudio
-          ref: 9effc9c6010972d7131cf7141455a8db0cbc1de1
+          ref: b1a3f50d6a5694e29554395243c39fce59c807b9
           path: kstudio-source
           persist-credentials: false
 
