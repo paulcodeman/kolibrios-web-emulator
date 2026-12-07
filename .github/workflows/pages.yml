@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: paulcodeman/kstudio
-          ref: 92fc0d9c83db08070c7877907afb231527eefc0b
+          ref: d7d4b8beb812c35c1e386cd60aa96cf7111f8429
           path: kstudio-source
           persist-credentials: false
 
@@ -64,9 +64,12 @@ jobs:
           cp -R kstudio-source/{24,img,js,style} dist/kstudio/
           sed -e 's/<html data-theme/<html data-static="true" data-browser-compiler="true" data-theme/' \
               -e 's|https://paulcodeman.github.io/kolibrios-web-emulator/apps.html|../apps.html|' \
+              -e '/<script src="js\/box-visual.js"><\/script>/i\    <script src="../src/boot.js"></script>\n    <script src="../src/gfx/kolibri-font-assets.js"></script>\n    <script src="../src/gfx/kolibri-font.js"></script>' \
               kstudio-source/index.htm > dist/kstudio/index.html
           grep -q 'data-browser-compiler="true"' dist/kstudio/index.html
           grep -q 'href="../apps.html"' dist/kstudio/index.html
+          grep -q '../src/gfx/kolibri-font.js' dist/kstudio/index.html
+          test -s dist/kstudio/js/box-visual.js
           cp dist/kstudio/index.html dist/kstudio/index.htm
           test -s dist/assets_kolibrios/kstudio-cmm-data.js
           if grep -qE "api/.*[.]php" dist/kstudio/js/compiler.js; then exit 1; fi
