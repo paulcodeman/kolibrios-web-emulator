@@ -18,9 +18,25 @@
     });
   }
 
+  function encodeGuestSource(text) {
+    // The pinned C-- toolchain passes string literal bytes to KolibriOS, whose
+    // generated window and control drawing calls use the native CP866 charset.
+    const map = new Map(Array.from(new TextDecoder("ibm866").decode(
+      Uint8Array.from({ length: 128 }, (_, i) => i + 128)
+    )).map((character, i) => [character, i + 128]));
+    const out = [];
+    for (const character of text) {
+      const code = character.codePointAt(0);
+      if (code > 0 && code < 128) out.push(code);
+      else if (map.has(character)) out.push(map.get(character));
+      else throw new Error("Unsupported character in C-- source: " + JSON.stringify(character));
+    }
+    return Uint8Array.from(out);
+  }
+
   async function compile(app, request) {
     const { KosEmu } = globalThis;
-    const source = new TextEncoder().encode(request.source);
+    const source = encodeGuestSource(request.source);
     if (!source.byteLength || source.byteLength > SOURCE_MAX) throw new Error("Source must be 1–128 KiB.");
     const files = await loadToolchain();
     const root = KosEmu.ui.bundledRoot.createBundledRoot({ label: "C-- build (memory only)", files }, { persistent: false });
@@ -47,7 +63,7 @@
       const bytes = root.fileProvider(sourcePath + ".com");
       if (!bytes?.length || bytes.length > OUTPUT_MAX) {
         const detail = root.fileProvider(sourcePath + ".err");
-        const diagnostic = detail?.length ? new TextDecoder("windows-1251").decode(detail.subarray(0, 2048)).trim() : "";
+        const diagnostic = detail?.length ? new TextDecoder("ibm866").decode(detail.subarray(0, 2048)).trim() : "";
         throw new Error(diagnostic || "C-- did not produce a valid executable. Check the compiler output.");
       }
       const buffer = bytes.slice().buffer;
