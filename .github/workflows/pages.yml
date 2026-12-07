@@ -47,7 +47,9 @@ jobs:
           key: kstudio-cmm-a61cd1f42ffe76130d8b71b68044c5def7409b41c5802290252bbb8d5680f18e
 
       - name: Verify native compiler ABI
-        run: node tools/autotest-mapped-page-release.js
+        run: |
+          node tools/autotest-mapped-page-release.js
+          node tools/autotest-kstudio-skin-ids.js
 
       - name: Prepare site artifact
         run: |

@@ -13,6 +13,7 @@ from urllib.request import urlopen
 
 
 ISO_SHA256 = "a61cd1f42ffe76130d8b71b68044c5def7409b41c5802290252bbb8d5680f18e"
+LEGACY_SKIN_INDEX_ISO_SHA256 = "a61cd1f42ffe76130d8b71b68044c5def7409b41c5802290252bbb8d5680f18e"
 ISO_URL = "https://builds.kolibrios.org/en_US/data/data/kolibri.iso"
 CMM_HEADERS = "https://raw.githubusercontent.com/KolibriOS/kolibrios/f5fa7aae3063f80ddea413a828118c36403032bc/programs/cmm/lib/"
 ISO_FILES = {
@@ -93,13 +94,18 @@ def get_console(bundle):
     return data
 
 
-def write_skins(dst, skins):
+def write_skins(dst, skins, *, legacy_indices=False):
     if not skins:
         raise ValueError("Pinned ISO has no KolibriOS skins")
-    rows = [{"name": fn[:-4], "base64": base64.b64encode(data).decode("ascii")}
+    rows = [{"name": fn[:-4], "id": fn.casefold() + ":" + hashlib.sha256(data).hexdigest(),
+             "base64": base64.b64encode(data).decode("ascii")}
             for fn, data in sorted(skins.items(), key=lambda row: row[0].lower())]
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text("globalThis.KosEmu.assets ??= {};\nglobalThis.KosEmu.assets.kstudioSkins = " + json.dumps(rows, separators=(",", ":")) + ";\n")
+    dst.write_text(
+        "globalThis.KosEmu.assets ??= {};\n"
+        "globalThis.KosEmu.assets.kstudioLegacySkinIndices = " + json.dumps(legacy_indices) + ";\n"
+        "globalThis.KosEmu.assets.kstudioSkins = " + json.dumps(rows, separators=(",", ":")) + ";\n"
+    )
 
 
 def pack(args):
@@ -113,7 +119,7 @@ def pack(args):
     skins = {} if args.skins else None
     inputs = extract_iso(iso, skins)
     if args.skins:
-        write_skins(args.skins, skins)
+        write_skins(args.skins, skins, legacy_indices=ISO_SHA256 == LEGACY_SKIN_INDEX_ISO_SHA256)
     files = {path: inputs[name] for name, path in ISO_FILES.items() if path}
     files["/lib/console.obj"] = get_console(args.bundle)
     pins = json.loads(SNAPSHOT.read_text())

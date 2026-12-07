@@ -83,9 +83,15 @@
     const path = "/sys/KSTUDIO.SKN";
     let skin = null;
     if (skinId !== null && skinId !== undefined && skinId !== "") {
-      const index = Number(skinId);
-      skin = /^\d{1,3}$/.test(skinId) ? KosEmu.assets?.kstudioSkins?.[index] : null;
-      if (!skin) throw new Error("Requested KolibriOS skin is unavailable.");
+      const assets = KosEmu.assets;
+      const skins = assets?.kstudioSkins;
+      if (assets?.kstudioLegacySkinIndices && /^\d{1,3}$/.test(skinId)) {
+        // Only the exact original ISO can safely interpret an old tab's position.
+        skin = skins?.[Number(skinId)];
+      } else {
+        skin = skins?.find(theme => theme.id === skinId);
+      }
+      if (!skin) throw new Error("The selected KolibriOS skin changed. Save your project and reload KStudio.");
     }
     app.browserFsRoot = KosEmu.ui.bundledRoot.createBundledRoot(manifest, { persistent: false });
     if (skin) {
