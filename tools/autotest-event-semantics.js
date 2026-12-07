@@ -66,7 +66,7 @@ function getButton() {
 }
 
 function clearEventState() {
-  emulator.eventQueue.length = 0;
+  emulator.queuedEventBits = 0;
   emulator.keyBuffer.length = 0;
   emulator.pendingButtonResult = 1;
   emulator.mouseEventFlags = 0;
@@ -92,13 +92,41 @@ try {
 
   assertEq(checkEvent(), 1, "initial redraw event");
   assertEq(checkEvent(), 1, "redraw event should persist until function 0");
-  setReg(REG.EBX, ((20 & 0xffff) << 16) | 120);
-  setReg(REG.ECX, ((20 & 0xffff) << 16) | 80);
-  setReg(REG.EDX, 0x03000000);
-  setReg(REG.ESI, 0);
-  setReg(REG.EDI, 0);
-  emulator.sysCreateWindow();
+  function defineWindow() {
+    setReg(REG.EBX, ((20 & 0xffff) << 16) | 120);
+    setReg(REG.ECX, ((20 & 0xffff) << 16) | 80);
+    setReg(REG.EDX, 0x03000000);
+    setReg(REG.ESI, 0);
+    setReg(REG.EDI, 0);
+    emulator.sysCreateWindow();
+  }
+  function queueAbc() {
+    for (const [asciiCode, scanCode] of [[97, 30], [98, 48], [99, 46]]) {
+      emulator.queueBrowserKeyEvent({
+        asciiCode, scanCode, controlKeys: 0, hotkey: false, released: false,
+        extended: false, modifier: false, lockKey: false
+      });
+    }
+  }
+  queueAbc();
+  defineWindow();
+  assertEq(getKey(), 1, "first window definition clears pre-window input");
   assertEq(checkEvent(), 0, "function 0 should clear redraw event");
+
+  for (const redraw of [false, true]) {
+    clearEventState();
+    queueAbc();
+    if (redraw) {
+      emulator.queueEvent(1);
+      defineWindow();
+    }
+    assertEq(checkEvent(), 2, 'queued input event survives redraw=' + redraw);
+    for (const [ascii, scan] of [[97, 30], [98, 48], [99, 46]]) {
+      assertEq(getKey(), (ascii << 8) | (scan << 16), 'ordered input survives redraw=' + redraw);
+    }
+    assertEq(getKey(), 1, "buffer empty after all keys");
+    assertEq(checkEvent(), 0, "redraw and key events acknowledged");
+  }
 
   clearEventState();
   emulator.queueBrowserKeyEvent({

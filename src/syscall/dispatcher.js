@@ -1847,8 +1847,10 @@
         const edi = this.readReg(REG.EDI);
         this.ensureSkinThemeLoaded();
         this.removeQueuedEvent(1);
-        this.keyBuffer.length = 0;
-        this.removeQueuedEvent(2);
+        if (!this.windowDefined) {
+          this.keyBuffer.length = 0;
+          this.removeQueuedEvent(2);
+        }
         this.pendingButtonResult = 1;
         this.removeQueuedEvent(3);
         this.mouseEventBuffer.length = 0;
