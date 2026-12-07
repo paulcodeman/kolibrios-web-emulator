@@ -60,6 +60,9 @@ jobs:
             --output dist/assets_kolibrios/kstudio-cmm-data.js \
             --license dist/assets_kolibrios/kstudio-cmm-COPYING.txt
           cp tools/kstudio-cmm-sources.md dist/assets_kolibrios/
+          cmm_revision=$(cat dist/assets_kolibrios/kstudio-cmm-data.js dist/src/ui/kstudio-cmm.js | sha256sum | cut -d' ' -f1)
+          sed -i "s|<head>|<head><meta name=\"kstudio-cmm-revision\" content=\"${cmm_revision}\">|" dist/apps.html
+          grep -q "kstudio-cmm-revision.*${cmm_revision}" dist/apps.html
           mkdir -p dist/kstudio
           cp -R kstudio-source/{24,img,js,style} dist/kstudio/
           sed -e 's/<html data-theme/<html data-static="true" data-browser-compiler="true" data-theme/' \

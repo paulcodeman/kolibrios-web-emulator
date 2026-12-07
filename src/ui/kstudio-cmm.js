@@ -2,7 +2,11 @@
   "use strict";
   const SOURCE_MAX = 128 * 1024;
   const OUTPUT_MAX = 4 * 1024 * 1024;
+  const candidateRevision = document.querySelector('meta[name="kstudio-cmm-revision"]')?.content;
+  // Without a Pages revision (e.g. development or mixed deployment), always compile.
+  const revision = /^[0-9a-f]{64}$/.test(candidateRevision) ? candidateRevision : '';
   const toolchainUrl = new URL("../../assets_kolibrios/kstudio-cmm-data.js", document.currentScript.src);
+  if (revision) toolchainUrl.searchParams.set("revision", revision);
   let toolchainPromise;
   function loadToolchain() {
     return toolchainPromise ??= new Promise((resolve, reject) => {
@@ -96,15 +100,33 @@
       used = true;
       const reply = (fields, transfer = []) => parent.postMessage({ type: "kstudio-cmm-result", id: data.id, ...fields }, hostOrigin, transfer);
       try {
-        const buffer = await compile(app, data);
+        const candidate = data.reuse;
+        let buffer, reused = false;
+        if (revision && candidate?.revision === revision && candidate.source === data.source &&
+            candidate.buffer instanceof ArrayBuffer && candidate.buffer.byteLength >= 36 &&
+            candidate.buffer.byteLength <= OUTPUT_MAX) {
+          try {
+            globalThis.KosEmu.parseKex(candidate.buffer, "app.kex");
+            buffer = candidate.buffer;
+            reused = true;
+          } catch {
+            // Discard a malformed cached executable rather than trying to run it.
+          }
+        }
+        if (!buffer) {
+          if (candidate) parent.postMessage({type:"kstudio-cmm-progress",id:data.id,phase:"compiling"}, hostOrigin);
+          buffer = await compile(app, data);
+        }
         if (data.run) {
           mountRunRoot(app);
-          app.loadImageFromBuffer("app.kex", buffer, "Built by C--");
+          app.loadImageFromBuffer("app.kex", buffer, reused ? "Reusing unchanged C-- build" : "Built by C--");
           app.launchCurrentImage();
-          reply({ ok: true });
-        } else {
-          reply({ ok: true, buffer }, [buffer]);
         }
+        if (!data.run || revision) {
+          // The running image gets its own storage; transferring this reply must not detach it.
+          const replyBuffer = data.run ? buffer.slice(0) : buffer;
+          reply({ok: true, buffer: replyBuffer, revision, reused}, [replyBuffer]);
+        } else reply({ok: true});
       } catch (error) {
         reply({ ok: false, error: String(error.message || error).slice(0, 2048) });
       }
