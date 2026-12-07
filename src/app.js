@@ -15,12 +15,17 @@
   if (typeof window !== "undefined" && window.document) {
     window.addEventListener("DOMContentLoaded", () => {
       const pageConfig = window.KosEmuPageConfig || null;
+      const nativeBuild = new URLSearchParams(location.search).get("kstudio-build") === "cmm";
       const app = new App();
-      if (pageConfig && pageConfig.skipPersistedRootRestore) {
+      if (nativeBuild || (pageConfig && pageConfig.skipPersistedRootRestore)) {
         app.restorePersistedRootFolder = function skipPersistedRootFolder() {};
       }
       app.start();
       window.__app = app;
+      if (nativeBuild) {
+        KosEmu.ui.installKStudioCmm?.(app);
+        return;
+      }
 
       const params = new URLSearchParams(location.search);
       if (params.has("ide")) {

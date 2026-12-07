@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: paulcodeman/kstudio
-          ref: 1c680d42446649d56814b6a788ecec65c511a873
+          ref: fe7eb1eaa588d66f504b5346db956fc97838bb5e
           path: kstudio-source
           persist-credentials: false
 
@@ -40,19 +40,36 @@ jobs:
           token: ${{ secrets.PAGES_TOKEN || github.token }}
           enablement: ${{ secrets.PAGES_TOKEN != '' && 'true' || 'false' }}
 
+      - name: Cache pinned KolibriOS compiler snapshot
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/kstudio-kolibri.iso
+          key: kstudio-cmm-a61cd1f42ffe76130d8b71b68044c5def7409b41c5802290252bbb8d5680f18e
+
+      - name: Verify native compiler ABI
+        run: node tools/autotest-mapped-page-release.js
+
       - name: Prepare site artifact
         run: |
           mkdir -p dist
           cp *.html dist/
           cp -R src ide assets_kolibrios dist/
+          python3 tools/pack-kstudio-cmm.py \
+            --iso "$RUNNER_TEMP/kstudio-kolibri.iso" \
+            --bundle assets_kolibrios/builtin-root-data.js \
+            --output dist/assets_kolibrios/kstudio-cmm-data.js \
+            --license dist/assets_kolibrios/kstudio-cmm-COPYING.txt
+          cp tools/kstudio-cmm-sources.md dist/assets_kolibrios/
           mkdir -p dist/kstudio
           cp -R kstudio-source/{24,img,js,style} dist/kstudio/
-          sed -e 's/<html data-theme/<html data-static="true" data-theme/' \
+          sed -e 's/<html data-theme/<html data-static="true" data-browser-compiler="true" data-theme/' \
               -e 's|https://paulcodeman.github.io/kolibrios-web-emulator/apps.html|../apps.html|' \
               kstudio-source/index.htm > dist/kstudio/index.html
-          grep -q 'data-static="true"' dist/kstudio/index.html
+          grep -q 'data-browser-compiler="true"' dist/kstudio/index.html
           grep -q 'href="../apps.html"' dist/kstudio/index.html
           cp dist/kstudio/index.html dist/kstudio/index.htm
+          test -s dist/assets_kolibrios/kstudio-cmm-data.js
+          if grep -qE "api/.*[.]php" dist/kstudio/js/compiler.js; then exit 1; fi
           git -C kstudio-source rev-parse HEAD > dist/kstudio/version.txt
           touch dist/.nojekyll
 

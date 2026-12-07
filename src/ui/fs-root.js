@@ -561,10 +561,10 @@
     }
   }
 
-  function createBundledRoot(manifest) {
+  function createBundledRoot(manifest, { persistent = true } = {}) {
     const rootLabel = manifest && manifest.label ? String(manifest.label) : "builtin-kolibri-root";
     const storageKey = getPersistStorageKey(manifest);
-    const rootEntry = loadPersistedSnapshot(manifest) || buildEntryTreeFromManifest(manifest);
+    const rootEntry = (persistent && loadPersistedSnapshot(manifest)) || buildEntryTreeFromManifest(manifest);
     const accessors = createRootAccessors(rootEntry);
     const virtualDisks = createVirtualDiskStore();
     let stats = measureEntryTree(rootEntry);
@@ -575,7 +575,7 @@
     }
 
     function queuePersist() {
-      if (!supportsLocalStorage()) {
+      if (!persistent || !supportsLocalStorage()) {
         return pendingFlush;
       }
       pendingFlush = pendingFlush

@@ -4822,16 +4822,11 @@
             this.writeReg(REG.EAX, prev >>> 0);
             break;
           }
-          case 26: {
-            const bufPtr = this.readReg(REG.ECX) >>> 0;
-            const bufSize = this.readReg(REG.EDX) >>> 0;
-            const cmdLine = this.processArgs || "";
-            if (bufPtr && bufSize > 0) {
-              this.writeCString(bufPtr, cmdLine, bufSize);
-            }
+          case 26:
+            // KolibriOS releases backing pages within an existing heap allocation here.
+            // Our flat byte-array heap keeps the mapping; it must not write to ECX.
             this.writeReg(REG.EAX, 0);
             break;
-          }
           case 27:
             this.sysLoadFile();
             break;
