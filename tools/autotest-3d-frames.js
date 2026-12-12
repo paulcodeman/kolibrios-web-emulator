@@ -29,7 +29,28 @@ const scenes = {
   FREE3D04: ["83c7563f608677bac33dccc1cbae52dde4803e99983210929d5058f52dd2eb1f"]
 };
 
+// Exercise the guest's "shd. model" button. After two flat frames,
+// cycle all twelve modes, wrap back to flat and let grd animate again.
+const shading = process.argv.includes("--shading");
+if (shading) scenes.VIEW3DS.push(
+  "22500789daff38a9f67215bc7872ae9b93e31142579c164445493ca4cd5c3d80", // grd
+  "6967f6cf3a9b250592860308e669fc9215abf2c93e02cf616df704b3c16adeb5", // env
+  "668698fdd780011121c15feb698de08ddb879f8080d2d429ae4b18fb86ee2e9d", // bump
+  "e69a670b97ac3b5aaccc37abe667469e1d47d61f6f29a83e196b5b2d1aa446dc", // tex
+  "dd249f4ed1fa5b4492c3277dd5a522af59c1e13b1428a83df9edb7a8ef83ec1f", // pos
+  "5bf39ce206c8e677601f37191b5ee373d3603bfa909fbb4bf9d6501c1dfa56e0", // dots
+  "ad010a093063193d8558c1b879070e92897cab95f24e94283ce968746df48792", // txgr
+  "51d73b9c4b0374b0c4a92d1ef08a7b035ca360a99799833cf6012f73022bd7c5", // 2tex
+  "ed2bda50bc7a5604058c7f7c83b2e2ca48c20dfe60af1316a6878d961d35148a", // btex
+  "be11ffc082dd1f071d7b3a9ec670a28617e481bc2ef8c09ea2946d103de9dab6", // cenv
+  "273f0263c1f6fc2950203e80fe80357052f84dd2187966f67301c93316a0d3d9", // grdl
+  "58a3689491f55b42c6abb02cbfe48e04d96820345d9f2bb74cc24400e98135bc", // flat
+  "8903c9ee69b994a642dc1df1b644d27bd6143ea6e88142a57d91d4dc0c2b1edf", // grd
+  "03cf7e6ff2a617c37723e118255d182fecd3f33d325ee7dd6994900a09e89f8f" // grd
+);
+
 for (const [name,expected] of Object.entries(scenes)) {
+  if (shading && name !== "VIEW3DS") continue;
   const path = "/sys/3D/"+name;
   const image = runtime.parseKex(read(path).buffer,name);
   const logs = [];
@@ -57,7 +78,12 @@ for (const [name,expected] of Object.entries(scenes)) {
     Date.now = () => time;
     emu.getWallClockMs = () => time;
     for (let i=0;i<1000 && emu.running && frames.length<expected.length;i++) {
+      const previous = frames.length;
       emu.step();
+      if (shading && previous !== frames.length && frames.length >= 2 && frames.length <= 14) {
+        assert(emu.buttons.some(button => button.id === 3));
+        emu.queueSystemButtonEvent(3,1);
+      }
       if (emu.yieldRequested) time += Math.max(1,emu.yieldDelay);
     }
     assert.equal(frames.length,expected.length,logs.slice(-4).join("\n"));

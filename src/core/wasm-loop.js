@@ -666,12 +666,20 @@
   // Region ABI: eight general registers, budget, 32 XMM lanes, x87
   // top/size/status and eight double-precision stack slots in logical order.
   // v128 values cannot cross the JS boundary. Pack them once per batch.
-  const TOP=41, SIZE=42, SW=43, FP=44, V=52, FT=60;
+  const TOP=41, SIZE=42, SW=43, FP=44, MM_ARGS=52, V=68, FT=76, MM=77;
   const simd = n => n<128 ? [0xfd,n] : [0xfd,n,1];
-  function regionModule(body, vector) {
+  function regionModule(body, vector, mmx) {
+    // Reserve slots 52..67 for optional MMX inputs, keeping SIMD local
+    // indices stable for regions using both MMX and XMM registers.
+    const extra=mmx ? ints(16) : [];
     const stack=Array(8).fill(F);
-    const type=signature([...ints(44),...stack],[...ints(48),...stack]);
-    const code=vector ? [2,8,0x7b,1,F] : [1,9,F];
+    const type=signature([...ints(44),...stack,...extra],[...ints(48),...stack,...extra]);
+    const code=mmx ? [3,8,0x7b,1,F,8,0x7b] : vector ? [3,16,I,8,0x7b,1,F] : [2,16,I,9,F];
+    if (mmx) {
+      for (let r=0;r<8;r++) {
+        code.push(GET,MM_ARGS+2*r,...simd(17),GET,MM_ARGS+2*r+1,...simd(28),1,SET,MM+r);
+      }
+    }
     if (vector) {
       for (let r=0;r<8;r++) {
         code.push(GET,9+4*r,...simd(17));
@@ -685,7 +693,10 @@
       if (vector) code.push(GET,V+(i>>2),...simd(27),i&3);
       else code.push(...constant(0));
     }
-    for (let i=TOP;i<V;i++) code.push(GET,i);
+    for (let i=TOP;i<MM_ARGS;i++) code.push(GET,i);
+    if (mmx) {
+      for (let i=0;i<16;i++) code.push(GET,MM+(i>>1),...simd(27),i&1);
+    }
     code.push(0x0b);
     return new WebAssembly.Module(new Uint8Array([
       0,97,115,109,1,0,0,0,1,...sized([1,...type]),
@@ -699,7 +710,7 @@
     const reg = i => [GET,i];
     const trap = [0x04,0x40,0,0x0b];
     const ins = [], returns = [];
-    let pc=start, lo=start, hi=after, vector=false, floating=false, usesES=false;
+    let pc=start, lo=start, hi=after, vector=false, mmx=false, floating=false, usesES=false;
     const read32 = () => { const n=view.getInt32(pc,true); pc+=4; return n; };
     const read16 = () => { const n=view.getUint16(pc,true); pc+=2; return n; };
     const imm = w => w===4 ? read32() : w===2 ? read16() : mem[pc++];
@@ -740,7 +751,9 @@
             GET,TAG,GET,TEMP,0x28,0,i,0x36,0x40,1,8,
             ...constant(0),GET,TAG,...constant(8),ADD,0x22,TAG,0x36,0x40,1,0);
         }
-        bytes.push(GET,TEMP,...value,...(w===16 ? simd(11) : [w===4 ? 0x36 : w===2 ? 0x3b : 0x3a]),0,0);
+        bytes.push(GET,TEMP,...value);
+        if (w===8) bytes.push(...simd(91),0,0,0); // v128.store64_lane
+        else bytes.push(...(w===16 ? simd(11) : [w===4 ? 0x36 : w===2 ? 0x3b : 0x3a]),0,0);
         return bytes;
       };
     }
@@ -750,7 +763,46 @@
     };
     const zero=[...constant(0),...simd(17)];
     const shuffle = (...lanes) => [...simd(13),...lanes.flatMap(n=>[4*n,4*n+1,4*n+2,4*n+3])];
+    // MMX consumes the low 64 bits of a separate set of SIMD locals.
+    function packedInteger(prefix,sub,r,b,rm) {
+      const narrowReg=!prefix;
+      if (narrowReg) mmx=true;
+      else vector=true;
+      const bank=narrowReg ? MM : V;
+      const d=bank+r, s=bank+b;
+      const src=rm.addr ? [...rm.addr,...simd(narrowReg ? 93 : 0),0,0] : reg(s);
+      if (sub===0x6f) return [...src,SET,d];
+      if (sub===0x7f) return rm.addr ? write(rm,reg(d),narrowReg ? 8 : 16) : [GET,d,SET,s];
+      if (sub===0x61 && !narrowReg) {
+        const lanes=Array.from({length:16},(_,i)=>(i>>2)*2+(i&1)+(i&2)*8);
+        return [GET,d,...src,...simd(13),...lanes,SET,d];
+      }
+      if (sub===0x6e) return [...zero,...read(rm),...simd(28),0,SET,d];
+      if (sub===0x7e) return write(rm,[GET,d,...simd(27),0]);
+      if (sub===0x60) {
+        const lanes=Array.from({length:16},(_,i)=>(i>>1)+16*(i&1));
+        return [GET,d,...src,...simd(13),...lanes,SET,d];
+      }
+      if (sub===0x67 && narrowReg) {
+        return [GET,d,...src,...shuffle(0,1,4,5),...zero,...simd(102),SET,d];
+      }
+      if ((sub===0x71 || sub===0x72 || sub===0x73) && !rm.addr) {
+        const base=sub===0x71 ? 139 : sub===0x72 ? 171 : 203;
+        if (r!==2 && r!==6 && !(r===4 && sub!==0x73)) return null;
+        const n=mem[pc++], bits=16<<(sub-0x71);
+        // WASM masks the shift count, x86 saturates it.
+        if (n>=bits && r!==4) return [...zero,SET,s];
+        return [GET,s,...constant(Math.min(bits-1,n)),...simd(base+(r===2 ? 2 : r===4 ? 1 : 0)),SET,s];
+      }
+      const code={0xd5:149,0xef:81,0xfe:174}[sub];
+      return code ? [GET,d,...src,...simd(code),SET,d] : null;
+    }
     function sse(prefix,sub,r,b,rm) {
+      if ((!prefix || prefix===0x66) && ([0x60,0x6e,0x6f,0x7e,0x7f,0x71,0x72,0xd5,0xef,0xfe].includes(sub) ||
+          (prefix===0x66 && sub===0x61) ||
+          (sub===0x73 && (!prefix || r===2 || r===6)) || (!prefix && sub===0x67))) {
+        return packedInteger(prefix,sub,r,b,rm);
+      }
       vector=true;
       const d=V+r, s=V+b;
       const src=rm.addr ? [...rm.addr,...simd(0),0,0] : reg(s);
@@ -761,8 +813,6 @@
       const low = value => set([GET,d,...value,...simd(32),0]);
       const movd = value => set([...zero,...value,...simd(28),0]);
       if (prefix===0x66) {
-        if (sub===0x6e) return movd(read(rm));
-        if (sub===0x7e) return write(rm,[GET,d,...simd(27),0]);
         if (sub===0x73 && !rm.addr && (r===3 || r===7)) {
           const n=Math.min(16,mem[pc++]);
           const lanes=Array.from({length:16},(_,i)=>r===3 ? i+n : i+16-n);
@@ -780,10 +830,18 @@
         if (packed) return set([GET,d,...src,...simd(packed)]);
         return null;
       }
+      if (prefix===0xf2 && sub===0x70) { // PSHUFLW
+        const n=mem[pc++];
+        const lanes=Array.from({length:16},(_,i)=>i>=8 ? i : 2*((n>>(i&6))&3)+(i&1));
+        return set([...src,...zero,...simd(13),...lanes]);
+      }
       if (prefix===0xf2 && sub===0x7c) {
         return set([GET,d,...src,...shuffle(0,2,4,6),GET,d,...src,...shuffle(1,3,5,7),...simd(228)]);
       }
       if (prefix===0xf3) {
+        if (sub===0x7e) return set(rm.addr ? [...rm.addr,...simd(93),0,0] : [...src,...zero,...shuffle(0,1,4,5)]);
+        if (sub===0x6f) return set(src);
+        if (sub===0x7f) return rm.addr ? write(rm,reg(d),16) : [GET,d,SET,s];
         if (sub===0x10) return rm.addr ? movd(bits) : low(scalar);
         if (sub===0x11) return rm.addr ? write(rm,[GET,d,...simd(27),0]) :
           [GET,s,...dst,...simd(32),0,SET,s];
@@ -922,6 +980,15 @@
       } else if (op===0xa1 || op===0xa3) {
         const ptr={addr:constant(read32())};
         bytes=op===0xa1 ? write({dst:0},read(ptr,width),width) : write(ptr,reg(0),width);
+      } else if (!prefix && (op===0xad || op===0xa5)) {
+        usesES=true;
+        const src=load(reg(6));
+        const advance=[GET,6,...constant(4),ADD,SET,6];
+        if (op===0xad) bytes=[...src,SET,0,...advance];
+        else {
+          const store=write({addr:reg(7)},src);
+          bytes=()=>[...store(),...advance,GET,7,...constant(4),ADD,SET,7];
+        }
       } else if (op===0xab || (!prefix && op===0xaa)) {
         usesES=true;
         const w=op===0xaa ? 1 : width;
@@ -963,7 +1030,10 @@
           vector=true;
           test="float";
           bytes=[GET,V+r,...simd(31),0,...(rm.addr ? [...rm.addr,0x2a,0,0] : [GET,V+b,...simd(31),0]),0x5e,SET,ST];
-        } else bytes=sse(prefix,sub,r,b,rm);
+        } else {
+          bytes=sse(prefix,sub,r,b,rm);
+          test="simd";
+        }
       } else if ((op&0xc7)===5 && [0,1,4,5,6,7].includes(op>>3)) {
         const kind=op>>3, rhs=constant(imm(width));
         if (kind===7) {
@@ -1027,7 +1097,11 @@
           const w=op&1 ? width : 1;
           const dest=reverse ? rr : rm, left=read(dest,w);
           const right=group ? narrow(constant(op===0x83 ? view.getInt8(pc++) : imm(w)),w) : read(reverse ? rm : rr,w);
-          if (kind===7 || ((kind===5 || kind===0) && !dest.addr)) {
+          if (kind===0 && dest.addr && w===4) {
+            test="add";
+            const store=write(dest,[GET,LEFT,GET,RIGHT,ADD]);
+            bytes=()=>[...left,SET,LEFT,...right,SET,RIGHT,...store()];
+          } else if (kind===7 || ((kind===5 || kind===0) && !dest.addr)) {
             test=kind===0 ? "add" : "cmp";
             cmpWidth=w;
             bytes=[...left,SET,LEFT,...right,SET,RIGHT];
@@ -1053,9 +1127,9 @@
     if (pc!==after || ins.at(-1)?.addr!==end || ins.at(-1).jump!==start) return null;
     const topTest=!ins.at(-1).bytes.length;
     const exitPc=topTest ? ins[1]?.jump : after;
-    // LOOP preserves flags. For straight-line code, walk past instructions
-    // that preserve both flags and the saved operands. DEC also needs the
-    // carry from a preceding shift, which INC and DEC both preserve.
+    // LOOP preserves flags. Every path must run the final flag producer.
+    // DEC also needs the previous carry. Only accept branches that rejoin
+    // before the operands for reconstructing these flags are saved.
     let producer=ins.length-2, finalFlags="cmp";
     const counted=ins.at(-1).op===0xe2;
     if (topTest) {
@@ -1064,18 +1138,26 @@
       if (ins[0].test!=="cmp" || ins[1]?.test!=="cmp" || exitPc<after || exitPc>=mem.length) return null;
       producer=0;
     } else if (counted || ins[producer]?.test==="dec") {
-      if (ins.slice(0,-1).some(i=>i.jump!==null)) return null;
       const preserves=op=>(op>=0x50 && op<=0x5f) || (op>=0x88 && op<=0x8b) ||
         [0x98,0xaa,0xab,0xc3,0xc2].includes(op);
+      let required=producer;
       if (counted) {
-        while (producer>=0 && preserves(ins[producer].op)) producer--;
+        while (producer>=0 && (preserves(ins[producer].op) || ins[producer].test==="simd")) producer--;
         finalFlags=ins[producer]?.test;
-        if (finalFlags!=="add" && finalFlags!=="cmp") return null;
+        if (ins[producer]?.jump!==null || (finalFlags!=="add" && finalFlags!=="cmp")) return null;
+        required=producer;
       } else {
         let j=producer-1;
         while (j>=0 && (preserves(ins[j].op) || (ins[j].op>=0x40 && ins[j].op<=0x4f))) j--;
-        if (ins[j]?.test!=="shift") return null;
+        if (ins[j]?.test==="add" && ins[j].cmpWidth===4) {
+          ins[j].bytes=[...resolve(ins[j].bytes),GET,LEFT,GET,RIGHT,ADD,GET,LEFT,0x49,SET,ST];
+        } else if (ins[j]?.test!=="shift") return null;
+        required=j;
         finalFlags="dec";
+      }
+      for (let i=0;i<ins.length-1;i++) {
+        const target=ins[i].jump;
+        if (target!==null && (i>=required || target<=ins[i].addr || target>ins[required].addr)) return null;
       }
     } else if (ins.at(-1).test!=="cmp" || ins[producer]?.test!=="cmp") return null;
     const sites=ins.map(op=>op.addr);
@@ -1099,7 +1181,7 @@
         else loops.push({first:to,last:i,targets:[]});
       }
     }
-    if (!floating && !vector && ins.length<24 && !ins.some(op=>mem[op.addr]===0xe8)) return null;
+    if (!floating && !vector && !mmx && ins.length<20 && !ins.some(op=>mem[op.addr]===0xe8)) return null;
     // A forward edge to a loop header must land outside its loop scope.
     loops.sort((a,b)=>a.last-b.last);
     // Open forward blocks inside the innermost enclosing natural loop.
@@ -1161,7 +1243,7 @@
     body.push(GET,COUNT);
     if (finalFlags==="dec") body.push(GET,ST,...constant(30),0x74,OR);
     return remember({region:true, start,end,after:exitPc,resume:topTest ? sites[2] : start,sites,codeStart:lo,code:mem.slice(lo,hi),
-      module:regionModule(body,vector),vector,floating,usesES,finalFlags,cmpWidth:ins[producer].cmpWidth},emu,helpers);
+      module:regionModule(body,vector,mmx),vector,mmx,floating,usesES,finalFlags,cmpWidth:ins[producer].cmpWidth},emu,helpers);
   }
 
   function bindNested(plan,emu,helpers,memory) {
@@ -1177,6 +1259,7 @@
     }
     const log=new Uint32Array(journal.buffer);
     const stack=new Float64Array(8);
+    const empty=new Uint32Array(0);
     const run=new WebAssembly.Instance(plan.module,{"":{m:memory,j:journal}}).exports.run;
     let retry=0;
     return function execute(budget) {
@@ -1185,13 +1268,13 @@
       if (retry) { retry--; return 0; }
       for (let i=0;i<code.length;i++) if (mem[codeStart+i]!==code[i]) return 0;
       for (const pc of sites) if (emu.syscallSiteSet.has(pc) || emu.hostCallStubs.has(pc)) return 0;
-      const {regs,xmm,fpu,fpuTop,fpuSize,fpuStatusWord}=emu.cpu;
+      const {regs,xmm,mmx,fpu,fpuTop,fpuSize,fpuStatusWord}=emu.cpu;
       if (plan.floating) for (let i=0;i<8;i++) stack[i]=fpu[(fpuTop+i)&7];
       log[0]=0;
       let out;
       try {
         out=run(regs[0],regs[1],regs[2],regs[3],regs[4],regs[5],regs[6],regs[7],
-          Math.min(maxBatch,budget),...xmm,fpuTop,fpuSize,fpuStatusWord,...stack);
+          Math.min(maxBatch,budget),...xmm,fpuTop,fpuSize,fpuStatusWord,...stack,...(plan.mmx ? mmx : empty));
       } catch (error) {
         for (let i=log[0]>>>2;i>0;i-=2) view.setUint32(log[i-1],log[i],true);
         if (!(error instanceof WebAssembly.RuntimeError)) throw error;
@@ -1204,6 +1287,7 @@
       }
       for (let i=0;i<8;i++) regs[i]=out[i];
       if (plan.vector) for (let i=0;i<32;i++) xmm[i]=out[13+i];
+      if (plan.mmx) for (let i=0;i<16;i++) mmx[i]=out[56+i];
       if (plan.floating) {
         const cpu=emu.cpu;
         cpu.fpuTop=out[45];
@@ -1244,7 +1328,7 @@
     if (!memory || after > mem.length || start >= end || after - start > 1024) return null;
     if (!blockOnly && after + (nearBranch || mem[end] === 0xe9 ? view.getInt32(after-4,true) : view.getInt8(after-1)) !== start) return null;
     if (multiMemory && !blockOnly && !shortCounter &&
-        (end-start>=96 || mem.subarray(start,end).some(op=>op===0xe8 || op===0xf3 || op===0x0f || (op>=0xd8 && op<=0xdf)))) {
+        (end-start>=64 || mem.subarray(start,end).some(op=>op===0xe8 || op===0xf3 || op===0x0f || (op>=0xd8 && op<=0xdf)))) {
       const nested=compileNested(emu,start,end,after,helpers);
       if (nested) return nested;
     }
@@ -1523,8 +1607,7 @@
           } else if (vector === 0x7e) {
             bytes = write(reg(dst));
           } else if (vector === 0x2e) {
-            // UCOMISS / JA exits before any integer flag changes. Keep
-            // LEFT and RIGHT from the previous iteration's terminating CMP.
+            // UCOMISS / JA exits before any integer flag changes.
             if (ops.some(ins => ins.changesFlags || ins.branch)) return null;
             bytes = [GET,dst,0xbe,...source,0xbe,0x5e,SET,TEMP,...constant(0),SET,CF];
             result = "ucomiss";
@@ -1788,8 +1871,8 @@
       const cf = carry === 2 ? regs[9] & 1 : carry;
       const left = out[LEFT], right = out[RIGHT];
       if (kind === "ucomiss") {
-        if (limit-out[LIMIT] > 1) regs[9] = helpers.updateSubFlags32Js(regs[9],left,right,left-right);
-        regs[9] &= ~0x45;
+        // Taken JA means greater. UCOMISS clears all six arithmetic flags.
+        regs[9] &= ~0x8d5;
       } else if (kind === "wordLoop" || kind === "add16" || kind === "sub16") {
         const rhs = right & 65535;
         regs[9] = kind === "add16" || (right & 0x10000)

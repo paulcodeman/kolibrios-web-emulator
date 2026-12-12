@@ -9,6 +9,10 @@
     return rounded >= -2147483648 && rounded <= 2147483647 ? rounded | 0 : -2147483648;
   }
 
+  function subPackedWords(a, b) {
+    return ((a - b) & 0xffff) | (((a >>> 16) - (b >>> 16)) << 16);
+  }
+
   function installCoreExecute(Emulator, shared) {
     if (!Emulator || !Emulator.prototype) {
       throw new Error("installCoreExecute requires an Emulator class.");
@@ -1526,6 +1530,54 @@
             this.writeReg16ByIndex(modrmInfo.reg, value & 0xffff);
           }
           this.writeReg(REG.EIP, (addr + 3 + modrmInfo.size) >>> 0);
+          return true;
+        }
+        if (op3 === 0x6f || op3 === 0x7f) { // MOVDQA, same transfer as MOVDQU
+          return this.executeSseInstruction(addr, opcode);
+        }
+        if (op3 === 0x60 || op3 === 0x61 || op3 === 0x65 || op3 === 0x75 ||
+            op3 === 0xd5 || op3 === 0xeb ||
+            op3 === 0xe5 || op3 === 0xef || op3 === 0xf9 || op3 === 0xfa || op3 === 0xfe) {
+          const bytes = this.readMemBlock(addr + 1, 16);
+          if (!bytes) return false;
+          const modrm = this.getCachedModRmInfo(addr, bytes, 2);
+          const src = this.readModrmXmmSourceU32(modrm, this.scratchXmmWordsA);
+          if (!src) return false;
+          const dst = this.readXmm128U32(modrm.reg, this.scratchXmmWordsB);
+          if (op3 === 0x60 || op3 === 0x61) { // PUNPCKLBW / PUNPCKLWD
+            const unpack = op3 === 0x60 ? punpcklbw64 : punpcklwd64;
+            for (let i = 1; i >= 0; i--) {
+              const pair = unpack(dst[i], src[i]);
+              dst[2*i] = pair.lo;
+              dst[2*i+1] = pair.hi;
+            }
+          } else {
+            for (let i = 0; i < 4; i++) {
+              const a = dst[i], b = src[i];
+              switch (op3) {
+                case 0x65: // PCMPGTW, signed
+                  dst[i] = ((a << 16) > (b << 16) ? 0xffff : 0) |
+                    ((a >> 16) > (b >> 16) ? 0xffff0000 : 0);
+                  break;
+                case 0x75: // PCMPEQW
+                  dst[i] = ((a << 16) === (b << 16) ? 0xffff : 0) |
+                    ((a >>> 16) === (b >>> 16) ? 0xffff0000 : 0);
+                  break;
+                case 0xd5: dst[i] = pmullw32(a, b); break;
+                case 0xeb: dst[i] = a | b; break;
+                case 0xe5: // PMULHW
+                  dst[i] = (Math.imul((a << 16) >> 16, (b << 16) >> 16) >>> 16) |
+                    (Math.imul(a >> 16, b >> 16) & 0xffff0000);
+                  break;
+                case 0xef: dst[i] = a ^ b; break;
+                case 0xf9: dst[i] = subPackedWords(a, b); break;
+                case 0xfa: dst[i] = a - b; break;
+                case 0xfe: dst[i] = a + b; break;
+              }
+            }
+          }
+          this.writeXmm128U32(modrm.reg, dst);
+          this.writeReg(REG.EIP, (addr + 3 + modrm.size) >>> 0);
           return true;
         }
         if (op3 === 0x70) { // PSHUFD xmm, xmm/m128, imm8
@@ -5676,6 +5728,22 @@
         this.writeReg(REG.EIP, (addr + len) >>> 0);
         return true;
       }
+      if (op2 === 0xfe || op2 === 0xfa || op2 === 0xf9 || op2 === 0x2d) { // MMX PADDD / PSUBD / PSUBW / CVTPS2PI
+        const bytes = this.readMemBlock(addr, 16);
+        if (!bytes) return false;
+        const modrm = this.getCachedModRmInfo(addr, bytes, 2);
+        const src = op2 !== 0x2d ? this.readModrmMmxSourceU32(modrm, this.scratchQwordA) :
+          this.readModrmXmmLow64SourceU32(modrm, this.scratchQwordA);
+        if (!src) return false;
+        const dst = this.readMmx64U32(modrm.reg, this.scratchQwordB);
+        for (let i = 0; i < 2; i++) {
+          dst[i] = op2 === 0x2d ? convertSseInt32(f32BitsToNumber(src[i])) :
+            op2 === 0xf9 ? subPackedWords(dst[i], src[i]) : op2 === 0xfe ? dst[i] + src[i] : dst[i] - src[i];
+        }
+        this.writeMmx64U32(modrm.reg, dst);
+        this.writeReg(REG.EIP, (addr + 2 + modrm.size) >>> 0);
+        return true;
+      }
       if (op2 === 0x70) { // pshufw mm, mm/m64, imm8
         const bytes = this.readMemBlock(addr, 24);
         if (!bytes) {
@@ -6301,7 +6369,7 @@
         this.writeReg(REG.EIP, (addr + 3 + modrmInfo.size) >>> 0);
         return true;
       }
-      if (op2 === 0x28 || op2 === 0x57 || op2 === 0x6e || op2 === 0x7e || op2 === 0x2e) {
+      if (op2 === 0x28 || op2 === 0x57 || op2 === 0x6e || op2 === 0x7e || op2 === 0x2e || op2 === 0x2f) {
         const bytes = this.readMemBlock(addr, 20);
         if (!bytes) {
           return false;
@@ -6346,7 +6414,7 @@
           this.writeReg(REG.EIP, (addr + len) >>> 0);
           return true;
         }
-        if (op2 === 0x6e) { // movd xmm, r/m32
+        if (op2 === 0x6e) { // MOVD mm, r/m32
           let value = 0;
           if (modrmInfo.mod === 3) {
             value = this.readReg32ByIndex(modrmInfo.rm) >>> 0;
@@ -6357,16 +6425,14 @@
             }
             value = this.readMem32(ea) >>> 0;
           }
-          this.scratchXmmWordsA[0] = value >>> 0;
-          this.scratchXmmWordsA[1] = 0;
-          this.scratchXmmWordsA[2] = 0;
-          this.scratchXmmWordsA[3] = 0;
-          this.writeXmm128U32(regIdx, this.scratchXmmWordsA);
+          this.scratchQwordA[0] = value >>> 0;
+          this.scratchQwordA[1] = 0;
+          this.writeMmx64U32(regIdx, this.scratchQwordA);
           this.writeReg(REG.EIP, (addr + len) >>> 0);
           return true;
         }
-        if (op2 === 0x7e) { // movd r/m32, xmm
-          const value = this.readXmmScalar32Bits(regIdx) >>> 0;
+        if (op2 === 0x7e) { // MOVD r/m32, mm
+          const value = this.readMmx64U32(regIdx, this.scratchQwordA)[0];
           if (modrmInfo.mod === 3) {
             this.writeReg32ByIndex(modrmInfo.rm, value >>> 0);
           } else {
@@ -6379,7 +6445,7 @@
           this.writeReg(REG.EIP, (addr + len) >>> 0);
           return true;
         }
-        if (op2 === 0x2e) { // ucomiss xmm, xmm/m32
+        if (op2 === 0x2e || op2 === 0x2f) { // UCOMISS / COMISS xmm, xmm/m32
           let b = 0;
           if (modrmInfo.mod === 3) {
             b = this.readXmmF32(modrmInfo.rm, 0);
@@ -6392,7 +6458,7 @@
           }
           const code = sseCompareCode(this.readXmmF32(regIdx, 0), b);
           let flags = this.readReg(REG.EFLAGS);
-          flags &= ~(FLAG_ZF | FLAG_PF | FLAG_CF);
+          flags &= ~(FLAG_ZF | FLAG_PF | FLAG_CF | FLAG_SF | FLAG_OF | FLAG_AF);
           if (code === 3) {
             flags |= FLAG_ZF | FLAG_PF | FLAG_CF;
           } else if (code === 2) {
@@ -6694,7 +6760,7 @@
           return false;
         }
         const op = bytes[2];
-        if (prefix !== 0xf3 && prefix !== 0xf2) {
+        if (prefix !== 0xf3 && prefix !== 0xf2 && !(prefix === 0x66 && (op === 0x6f || op === 0x7f))) {
           return false;
         }
         const modrmInfo = this.decodeModRm8(bytes, 3);
@@ -6713,7 +6779,25 @@
           return readMemFloat(ea);
         };
     
-        if (prefix === 0xf3) {
+        if (prefix === 0xf3 || prefix === 0x66) {
+          if (op === 0x5b) { // CVTTPS2DQ
+            const src = this.readModrmXmmSourceU32(modrmInfo, this.scratchXmmWordsA);
+            if (!src) return false;
+            for (let i = 0; i < 4; i++) {
+              const v = f32BitsToNumber(src[i]);
+              src[i] = v >= -2147483648 && v < 2147483648 ? v | 0 : 0x80000000;
+            }
+            this.writeXmm128U32(regIdx, src);
+            this.writeReg(REG.EIP, (addr + len) >>> 0);
+            return true;
+          }
+          if (op === 0x53) { // RCPSS
+            const src = readSrcFloat();
+            if (src === null) return false;
+            this.writeXmmScalar32Bits(regIdx, numberToF32Bits(sseReciprocal(src)));
+            this.writeReg(REG.EIP, (addr + len) >>> 0);
+            return true;
+          }
           if (op === 0x51 || op === 0xc2) { // SQRTSS / CMPSS preserve lanes 1..3
             const src = this.readModrmXmmScalar32Bits(modrmInfo);
             if (src === null) return false;
@@ -6842,6 +6926,16 @@
           }
         }
         if (prefix === 0xf2) {
+          if (op === 0x70) { // PSHUFLW
+            const src = this.readModrmXmmSourceU32(modrmInfo, this.scratchXmmWordsA);
+            if (!src) return false;
+            const low = pshufw64(src[0], src[1], bytes[len]);
+            src[0] = low.lo;
+            src[1] = low.hi;
+            this.writeXmm128U32(regIdx, src);
+            this.writeReg(REG.EIP, (addr + len + 1) >>> 0);
+            return true;
+          }
           if (op === 0x7c) { // haddps xmm, xmm/m128 (SSE3)
             const src = this.readModrmXmmSourceU32(modrmInfo, this.scratchXmmWordsA);
             if (!src) {

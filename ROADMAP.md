@@ -79,7 +79,7 @@ Goal: Run KolibriOS 32-bit .kex apps in the browser using a JS x86 interpreter a
 - Syscalls 68.16/17 support INFINITY static mono and stereo PCM (8/16 bit) through Web Audio. Run `node tools/autotest-infinity.js` for upload, playback and cleanup checks. Streaming and ring buffers remain open.
 
 ## DEMOS regression coverage
-- Check complete RAY, VIEW3DS, FREE3D04 and TinyGL GEARS frames with `node tools/autotest-3d-frames.js`. Add `--js` to verify the interpreter independently. Nested loops can use WASM SIMD, x87 stack locals and guarded direct calls when multiple WASM memories are available.
+- Check complete RAY, VIEW3DS, FREE3D04 and TinyGL GEARS frames with `node tools/autotest-3d-frames.js`. Use `--shading` to cycle the VIEW3DS shading modes and `--js` to verify the interpreter independently. Nested loops can use WASM SIMD, x87 stack locals and guarded direct calls when multiple WASM memories are available.
 - Compare JS and automatic execution of all seven /3D programs at fixed instruction budgets with `node tools/autotest-demos.js --3d`. Check SSE2 packing and conversion with `node tools/autotest-sse2-3d.js`. Inspect the actual scenes with `tools/benchmark-demos.html?3d`.
 - Guard register-stride stores and loops starting with a CALL. Compare memory, registers and flags with JS in `node tools/autotest-wasm-loops.js`.
 - Compare JS and automatic execution of all bundled demos with `node tools/autotest-demos.js`. Fixed time and instruction budgets cover CPU checkpoints, guest RAM and the final framebuffer.
