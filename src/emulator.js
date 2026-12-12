@@ -686,7 +686,7 @@ function sseBinaryFloat(left, right, op) {
 function sseCompareCodeJs(left, right) {
   const a = Number(left);
   const b = Number(right);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) {
+  if (Number.isNaN(a) || Number.isNaN(b)) {
     return 3;
   }
   if (a === b) {
@@ -1578,7 +1578,9 @@ function shiftRotateJs(value, count, widthBits, mode, flags) {
         cf = (v & signBit) ? 1 : 0;
       } else {
         cf = (v >>> (c - 1)) & 1;
-        result = (v >> c) & mask;
+        // SAR replicates the operand's sign bit, which can be below bit 31.
+        const extend = 32 - widthBits;
+        result = ((v << extend) >> (extend + c)) & mask;
       }
       next = (flags & ~ALU_FLAG_MASK) >>> 0;
       if (cf) {
@@ -2734,19 +2736,13 @@ function getJsCpuHelperBackend() {
 }
 
 function psubusb32(a, b) {
-  const backend = getActiveCpuHelperBackend();
-  if (backend && typeof backend.psubusb32 === "function") {
-    return backend.psubusb32(a >>> 0, b >>> 0) >>> 0;
-  }
-  let out = 0;
-  for (let i = 0; i < 4; i += 1) {
-    const shift = i * 8;
-    const av = (a >>> shift) & 0xff;
-    const bv = (b >>> shift) & 0xff;
-    const dv = av - bv;
-    out |= (dv < 0 ? 0 : dv) << shift;
-  }
-  return out >>> 0;
+  // Two independent pairs of bytes. The extra bit in each lane prevents
+  // a borrow crossing into its neighbor and doubles as the saturation mask.
+  const lo = ((a & 0x00ff00ff) | 0x01000100) - (b & 0x00ff00ff);
+  const hi = (((a >>> 8) & 0x00ff00ff) | 0x01000100) - ((b >>> 8) & 0x00ff00ff);
+  const even = lo & (((lo >>> 8) & 0x00010001) * 255);
+  const odd = hi & (((hi >>> 8) & 0x00010001) * 255);
+  return (even | (odd << 8)) >>> 0;
 }
 
 function psubusw32(a, b) {
@@ -2766,19 +2762,8 @@ function psubusw32(a, b) {
 }
 
 function pavgb32(a, b) {
-  const backend = getActiveCpuHelperBackend();
-  if (backend && typeof backend.pavgb32 === "function") {
-    return backend.pavgb32(a >>> 0, b >>> 0) >>> 0;
-  }
-  let out = 0;
-  for (let i = 0; i < 4; i += 1) {
-    const shift = i * 8;
-    const av = (a >>> shift) & 0xff;
-    const bv = (b >>> shift) & 0xff;
-    const avg = (av + bv + 1) >>> 1;
-    out |= avg << shift;
-  }
-  return out >>> 0;
+  // ceil((a+b)/2) in four lanes, suppressing shifts across byte boundaries.
+  return ((a | b) - (((a ^ b) >>> 1) & 0x7f7f7f7f)) >>> 0;
 }
 
 function paddw32(a, b) {
@@ -3506,7 +3491,7 @@ class Emulator {
     const opts = options || {};
     this.surface = surface;
     this.log = log;
-    this.requestedCpuBackend = normalizeCpuBackendMode(opts.cpuBackend);
+    this.requestedCpuBackend = normalizeCpuBackendMode(opts.cpuBackend ?? "auto");
     this.cpuBackend = this.requestedCpuBackend;
     this.cpuHelperBackend = null;
     this.cpuWasmHelperBackend = null;
@@ -3514,6 +3499,8 @@ class Emulator {
     this.imageData = null;
     this.imageDataRaw = null;
     this.syscallSiteSet = new Set();
+    this.syscallSiteFilter = new Uint8Array(4096);
+    this.callLoopCache = new Map();
     this.softInstructions = true;
     this.softInstructionSites = new Map();
     this.traceSyscalls = false;
@@ -3557,6 +3544,7 @@ class Emulator {
     this.yieldMode = "";
     this.presentYieldPending = false;
     this.repeatCurrentInstruction = false;
+    this.resourceWaitDeadline = 0;
     this.waitEventDeadlineAt = 0;
     this.maxInstructions = isWorkerContext ? 1000000 : 800000;
     this.backgroundMaxInstructions = isWorkerContext ? 8000000 : 6000000;
@@ -3568,6 +3556,8 @@ class Emulator {
     this.sliceTimeCheckCounter = 2048;
     this.lastEip = 0;
     this.lastSyscall = null;
+    this.startupComputeMs = 0;
+    this.hasPolledEvents = false;
     this.unknownSyscalls = new Set();
     this.cpu = null;
     this.queuedEventBits = 0;
@@ -3601,6 +3591,7 @@ class Emulator {
     this.onWindowResize = null;
     this.onWindowGeometry = null;
     this.onWindowShape = null;
+    this.onStartupProgress = null;
     this.onStopped = null;
     this.windowOriginX = 0;
     this.windowOriginY = 0;
@@ -3659,9 +3650,12 @@ class Emulator {
     this.decodeCache = new Map();
     this.decodeCachePageMap = new Map();
     this.codeCacheChunkMasks = new Map();
+    this.trackedCodeEnd = 0;
     this.decodeCacheMax = 50000;
     this.decodeCacheHits = 0;
     this.decodeCacheMisses = 0;
+    this._lastMemBlock = null;
+    this._memBlockCache = new Array(256);
     this.basicBlockStartCache = new Map();
     this.basicBlockStartPageSet = new Set();
     this.basicBlockStartCacheMax = 20000;
@@ -3681,6 +3675,11 @@ class Emulator {
     this.softSimpleBlockPrewarmMaxStarts = 256;
     this.basicBlockHits = 0;
     this.basicBlockMisses = 0;
+    this.wasmLoopIterations = 0;
+    this.wasmLoopCompiles = 0;
+    this.wasmBlockCompiles = 0;
+    this.wasmBlockRuns = 0;
+    this.wasmCacheHits = 0;
     this.basicBlockBuilds = 0;
     this.basicBlockWarmups = 0;
     this.basicBlockPromotions = 0;
@@ -3697,6 +3696,8 @@ class Emulator {
     this.loadedDllLibraries = new Map();
     this.hostLibimgImages = new Map();
     this.loadedDrivers = new Map();
+    this.pcmBuffers = new Map();
+    this.nextPcmHandle = 1;
     this.nextDriverHandle = 1;
     this.namedMemoryAreas = new Map();
     this.futexState = {
@@ -3784,21 +3785,25 @@ class Emulator {
     } else if (next === "auto") {
       const emu = KosEmu && KosEmu.emu ? KosEmu.emu : null;
       this.cpuHelperBackend = getJsCpuHelperBackend();
-      this.cpuWasmHelperBackend =
-        emu && typeof emu.createWasmCpuBackend === "function"
-          ? emu.createWasmCpuBackend()
-          : null;
+      try {
+        this.cpuWasmHelperBackend = emu?.createWasmCpuBackend?.() || null;
+      } catch (error) {
+        this.cpuWasmHelperBackend = null;
+        this.log("WASM unavailable, using JS CPU. " + error);
+      }
     } else {
       this.cpuHelperBackend = getJsCpuHelperBackend();
       this.cpuWasmHelperBackend = null;
     }
-    this.cpuBackend = next;
-    this.applyCpuBackendRuntimeProfile(next);
+    this.cpuBackend = next === "auto" && !this.cpuWasmHelperBackend ? "js" : next;
+    this.applyCpuBackendRuntimeProfile(this.cpuBackend);
     return this.cpuBackend;
   }
 
   resetImageAnalysisState() {
     this.syscallSiteSet.clear();
+    this.syscallSiteFilter.fill(0);
+    this.callLoopCache.clear();
     this.unknownSyscalls.clear();
     this.softInstructionSites.clear();
     this.opcodeCounts.clear();
@@ -3816,8 +3821,12 @@ class Emulator {
 
   resetExecutionState() {
     this.cpu = null;
+    this._lastMemBlock = null;
+    this._memBlockCache.fill(null);
     this.lastEip = 0;
     this.lastSyscall = null;
+    this.startupComputeMs = 0;
+    this.hasPolledEvents = false;
     this.tscBase = 0;
     this.yieldRequested = false;
     this.yieldDelay = 0;
@@ -3829,6 +3838,7 @@ class Emulator {
     this.pendingHostFsRead = null;
     this.pendingHostFsInfo = null;
     this.pendingHostFsMutation = null;
+    this.resourceWaitDeadline = 0;
     this.waitEventDeadlineAt = 0;
     this.heapEnabled = false;
     this.heapBase = 0;
@@ -3914,6 +3924,7 @@ class Emulator {
     this.loadedDllLibraries.clear();
     this.hostLibimgImages.clear();
     this.loadedDrivers.clear();
+    this.releasePcmBuffers();
     this.nextDriverHandle = 1;
     if (
       this.sharedNamedMemoryStore &&
@@ -3938,6 +3949,7 @@ class Emulator {
     this.decodeCache.clear();
     this.decodeCachePageMap.clear();
     this.codeCacheChunkMasks.clear();
+    this.trackedCodeEnd = 0;
     this.decodeCacheHits = 0;
     this.decodeCacheMisses = 0;
     this.basicBlockStartCache.clear();
@@ -3951,6 +3963,11 @@ class Emulator {
     this.basicBlockHotCounts.clear();
     this.basicBlockHits = 0;
     this.basicBlockMisses = 0;
+    this.wasmLoopIterations = 0;
+    this.wasmLoopCompiles = 0;
+    this.wasmBlockCompiles = 0;
+    this.wasmBlockRuns = 0;
+    this.wasmCacheHits = 0;
     this.basicBlockBuilds = 0;
     this.basicBlockWarmups = 0;
     this.basicBlockPromotions = 0;
@@ -3993,6 +4010,7 @@ class Emulator {
     const sites = scanSyscalls(scanData);
     for (const addr of sites) {
       this.syscallSiteSet.add(addr >>> 0);
+      this.syscallSiteFilter[addr & 4095] = 1;
     }
     if (sites.length) {
       this.log(`Found ${sites.length} syscall sites (no patch).`);
@@ -4150,7 +4168,7 @@ class Emulator {
       this.cpuBackend === "wasm"
         ? "Emulation started (JS interpreter with WASM CPU helpers)."
         : this.cpuBackend === "auto"
-          ? "Emulation started (JS interpreter with AUTO CPU backend)."
+          ? "Emulation started (JS interpreter with WebAssembly acceleration)."
         : "Emulation started (JS interpreter)."
     );
   }
@@ -4162,6 +4180,7 @@ class Emulator {
       return;
     }
     this.stopEventEmitted = true;
+    this.releasePcmBuffers();
     if (typeof this.onStopped === "function") {
       try {
         this.onStopped(finalReason);
@@ -4187,8 +4206,19 @@ class Emulator {
       this.releaseProcessNamedMemoryMappings();
     }
     this.cpu = null;
+    this._lastMemBlock = null;
+    this._memBlockCache.fill(null);
+    this.clearBasicBlockCache();
     this.log("Emulation stopped.");
     this.emitStopped(finalReason);
+  }
+
+  allocateGuestMemory(size) {
+    if (this.cpuBackend === "auto" && this.cpuWasmHelperBackend && KosEmu.emu.allocateLoopMemory) {
+      const mem = KosEmu.emu.allocateLoopMemory(size);
+      if (mem) return mem;
+    }
+    return new Uint8Array(size);
   }
 
   setupInterpreter() {
@@ -4285,7 +4315,7 @@ class Emulator {
       argvLimit
     ) >>> 0;
     const memSize = align4k(Math.max(reservedSize, minMem));
-    const mem = new Uint8Array(memSize);
+    const mem = this.allocateGuestMemory(memSize);
     if (src) {
       if (src instanceof Uint8Array) {
         mem.set(src, 0);
@@ -4441,7 +4471,19 @@ class Emulator {
     REG,
     formatHex,
     SIMPLE_BLOCK_OPS,
-    SIMPLE_BLOCK_RECORD_WORDS
+    SIMPLE_BLOCK_RECORD_WORDS,
+    executeSimpleBlockJsFast,
+    updateAddFlagsJs,
+    updateSubFlagsJs,
+    updateAddFlags8Js,
+    updateAddFlags32Js,
+    updateLogicFlags32Js,
+    updateSubFlags32Js,
+    updateSubFlags8Js,
+    updateLogicFlags8Js,
+    evalJccConditionJs,
+    shiftRotateJs,
+    roundTiesToEvenJs
   });
   installCoreExecute(Emulator, {
     REG,
@@ -4486,6 +4528,8 @@ class Emulator {
     sseBinaryFloat32Bits,
     sseCompare32x4,
     cvtdq2ps32x4,
+    f32BitsToNumber,
+    numberToF32Bits,
     haddps32x4,
     updateLogicFlagsWidth,
     updateAddFlags,

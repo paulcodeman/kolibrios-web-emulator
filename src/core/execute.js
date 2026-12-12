@@ -1,6 +1,14 @@
 (() => {
   const KosEmu = globalThis.KosEmu;
 
+  // Default MXCSR rounding is nearest with ties to even. Invalid signed
+  // conversions return the integer indefinite value.
+  function convertSseInt32(value) {
+    const lower = Math.floor(value);
+    const rounded = value - lower === 0.5 ? lower + (lower & 1) : Math.round(value);
+    return rounded >= -2147483648 && rounded <= 2147483647 ? rounded | 0 : -2147483648;
+  }
+
   function installCoreExecute(Emulator, shared) {
     if (!Emulator || !Emulator.prototype) {
       throw new Error("installCoreExecute requires an Emulator class.");
@@ -48,6 +56,8 @@
       sseBinaryFloat32Bits,
       sseCompare32x4,
       cvtdq2ps32x4,
+      f32BitsToNumber,
+      numberToF32Bits,
       haddps32x4,
       updateLogicFlagsWidth,
       updateAddFlags,
@@ -889,6 +899,169 @@
         return false;
       },
 
+      // Batch adjacent x87 and scalar SSE operations from live bytes.
+      // Unusual addresses, stack faults and host hooks use the full decoder.
+      executeFloatRun(entries, first, limit, startPc) {
+        const cpu = this.cpu, {mem,fpu,xmm} = cpu;
+        let size = cpu.fpuSize, top = cpu.fpuTop, i = first;
+        let pc = entries ? entries[first].addr : startPc, last = pc;
+        for (; i<limit; i++) {
+          const entry = entries && entries[i];
+          if ((entry && entry.addr !== pc) || (this.hostCallStubs.size && this.hostCallStubs.has(pc)) ||
+              (this.syscallSiteFilter[pc&4095] && this.syscallSiteSet.has(pc))) break;
+          const op = mem[pc], m = mem[pc+1];
+          if (op === 0x9e && !entries) { // SAHF
+            cpu.regs[9] = (cpu.regs[9] & ~0xd5) | ((cpu.regs[0] >>> 8) & 0xd5);
+            last = pc++;
+            continue;
+          }
+          if (op === 0x0f || op === 0xf3) {
+            const scalar = op === 0xf3;
+            const len = scalar ? 4 : 3;
+            const mod = mem[pc+len-1];
+            if ((entry && entry.next !== pc+len) || !(mod >= 192) || !xmm) break;
+            const dst = (mod>>3 & 7)*4, src = (mod & 7)*4;
+            if (scalar && m === 0x0f) {
+              const cmd = mem[pc+2];
+              const kind = cmd === 0x58 ? 0 : cmd === 0x59 ? 2 : cmd === 0x5c ? 1 : cmd === 0x5e ? 3 : -1;
+              if (kind < 0) break;
+              xmm[dst] = sseBinaryFloat32Bits(xmm[dst],xmm[src],kind);
+            } else if (!scalar && m === 0x28) {
+              xmm[dst] = xmm[src];
+              xmm[dst+1] = xmm[src+1];
+              xmm[dst+2] = xmm[src+2];
+              xmm[dst+3] = xmm[src+3];
+            } else break;
+            last = pc;
+            pc += len;
+            continue;
+          }
+          if (op < 0xd8 || op > 0xdf || !fpu || m === undefined) break;
+          const idx = m & 7, slot = (top+idx)&7, kind = (m>>3)&7;
+          const a = fpu[top];
+          let b = fpu[slot], len = 2;
+          if (m < 192) {
+            if (this.addrSizeOverride === 16 || this.segOverride) break;
+            const sib = idx===4;
+            const base = sib ? mem[pc+2]&7 : idx;
+            const absolute = base === 5 && m < 64;
+            const offset = sib ? 3 : 2;
+            len = offset + (absolute || m>=128 ? 4 : m>=64 ? 1 : 0);
+            if ((entry && entry.next !== pc+len) || pc+len > mem.length) break;
+            let disp = len-offset===4 ? cpu.view.getInt32(pc+offset,true) : len-offset===1 ? cpu.view.getInt8(pc+offset) : 0;
+            if (sib) {
+              const s=mem[pc+2], index=(s>>3)&7;
+              if (index!==4) disp+=cpu.regs[index]<<(s>>6);
+            }
+            const addr = ((absolute ? 0 : cpu.regs[base]) + disp) >>> 0;
+            const short = op === 0xde || op === 0xdf;
+            const wide = op === 0xdd || op === 0xdc;
+            if (addr+(short ? 2 : wide ? 8 : 4) > mem.length) break;
+            if (op === 0xd9 || op === 0xdf || op === 0xdb || op === 0xdd) {
+              if (kind === 0 && size < 8) {
+                top = (top+7)&7;
+                fpu[top] = short ? cpu.view.getInt16(addr,true) :
+                  wide ? cpu.view.getFloat64(addr,true) || 0 :
+                  op === 0xdb ? cpu.view.getInt32(addr,true) : cpu.view.getFloat32(addr,true) || 0;
+                size++;
+              } else if (size && (kind === 2 || kind === 3)) {
+                if (wide) this.writeMemFloat64(addr,a);
+                else if (op === 0xd9) this.writeMemFloat32(addr,a);
+                else if (short) this.writeMem16(addr,x87StoreIntegerValue(a,false)|0);
+                else this.writeMem32(addr,x87StoreIntegerValue(a,false)|0);
+                if (kind === 3) {
+                  fpu[top] = 0;
+                  top = (top+1)&7;
+                  size--;
+                }
+              } else break;
+              last = pc;
+              pc += len;
+              continue;
+            }
+            if (!size) break;
+            b = short ? cpu.view.getInt16(addr,true) : wide ? cpu.view.getFloat64(addr,true) :
+              op === 0xda ? cpu.view.getInt32(addr,true) : cpu.view.getFloat32(addr,true);
+          } else if (entry && entry.next !== pc+2) break;
+          if (op===0xdf && m===0xe0) {
+            cpu.regs[0] = (cpu.regs[0]&0xffff0000) | (cpu.fpuStatusWord&65535);
+          } else if (op===0xdd && idx<size && (kind===2 || kind===3)) {
+            fpu[slot] = a;
+            if (kind===3) {
+              fpu[top] = 0;
+              top = (top+1)&7;
+              size--;
+            }
+          } else if (op === 0xd9) {
+            if (m < 0xc8 || m === 0xe8 || m === 0xeb || m === 0xee || m === 0xfb) {
+              if (size >= 8 || (m < 0xc8 && idx >= size) || (m === 0xfb && !size)) break;
+              let value = m === 0xe8 ? 1 : m === 0xeb ? Math.PI : m === 0xee ? 0 : b;
+              if (m === 0xfb) {
+                const pair = x87SinCos(a);
+                fpu[top] = pair.sin || 0;
+                value = pair.cos;
+              }
+              top = (top+7)&7;
+              fpu[top] = value || 0;
+              size++;
+            } else if (m < 0xd0 && idx < size) {
+              fpu[top] = b;
+              fpu[slot] = a;
+            } else if (m === 0xe0 && size) fpu[top] = -a || 0;
+            else if (m === 0xe1 && size) fpu[top] = Math.abs(a) || 0;
+            else if (m === 0xe4 && size) this.fpuCompareValues(a,0);
+            else if (m === 0xf8 && size>=2) fpu[top] = x87Fprem(a,fpu[(top+1)&7]) || 0;
+            else if (m === 0xfc && size) fpu[top] = roundTiesToEven(a) || 0;
+            else if (m === 0xfe && size) fpu[top] = x87Sin(a) || 0;
+            else if (m === 0xff && size) fpu[top] = x87Cos(a) || 0;
+            else if (m === 0xfa && size) fpu[top] = x87Sqrt(a) || 0;
+            else if (m === 0xf3 && size>=2) {
+              const second = (top+1)&7;
+              fpu[second] = x87Atan2(fpu[second],a) || 0;
+              fpu[top] = 0;
+              top = second;
+              size--;
+            } else break;
+          } else if ((op === 0xd8 || op === 0xde || ((op===0xdc || op===0xda) && m<192)) &&
+                     (m < 192 || idx < size)) {
+            let value;
+            if (kind === 0) value = a+b;
+            else if (kind === 1) value = a*b;
+            else if ((kind===2 || kind===3) && !(op===0xde && m>=192)) {
+              this.fpuCompareValues(a,b);
+              if (kind===3) {
+                fpu[top] = 0;
+                top = (top+1)&7;
+                size--;
+              }
+              last = pc;
+              pc += len;
+              continue;
+            }
+            else if (kind === 4) value = a-b;
+            else if (kind === 5) value = b-a;
+            else if (kind === 6) value = a/b;
+            else if (kind === 7) value = b/a;
+            else break;
+            if (op === 0xde && m >= 192) {
+              fpu[slot] = value || 0;
+              fpu[top] = 0;
+              top = (top+1)&7;
+              size--;
+            } else fpu[top] = value || 0;
+          } else break;
+          last = pc;
+          pc += len;
+        }
+        if (i !== first) {
+          cpu.fpuSize = size;
+          cpu.fpuTop = top;
+          cpu.regs[REG.EIP] = pc;
+          this.lastEip = last;
+        }
+        return i-first;
+      },
+
       fpuReset() {
         if (!this.cpu) {
           return;
@@ -1224,6 +1397,14 @@
     }
     if (opcode === 0x66) {
       const op2 = this.readMem8((addr + 1) >>> 0);
+      if (op2 >= 0x91 && op2 <= 0x97) { // xchg ax, r16
+        const index = op2 & 7;
+        const ax = this.readReg16ByIndex(0);
+        this.writeReg16ByIndex(0, this.readReg16ByIndex(index));
+        this.writeReg16ByIndex(index, ax);
+        this.writeReg(REG.EIP, (addr + 2) >>> 0);
+        return true;
+      }
       if (op2 >= 0x50 && op2 <= 0x57) { // push r16
         const regIdx = op2 - 0x50;
         const value = this.readReg16ByIndex(regIdx);
@@ -1347,25 +1528,98 @@
           this.writeReg(REG.EIP, (addr + 3 + modrmInfo.size) >>> 0);
           return true;
         }
-        if (op3 === 0x7e) { // movd/movq xmm -> r/m
-          const bytes = this.readMemBlock(addr + 1, 24);
-          if (!bytes) {
-            return false;
+        if (op3 === 0x70) { // PSHUFD xmm, xmm/m128, imm8
+          const bytes = this.readMemBlock(addr + 1, 16);
+          if (!bytes) return false;
+          const modrm = this.getCachedModRmInfo(addr, bytes, 2);
+          const src = this.readModrmXmmSourceU32(modrm, this.scratchXmmWordsA);
+          if (!src) return false;
+          const mask = bytes[2 + modrm.size];
+          for (let i = 0; i < 4; i++) {
+            this.writeXmmU32(modrm.reg, i, src[(mask >>> (2 * i)) & 3]);
           }
+          this.writeReg(REG.EIP, (addr + 4 + modrm.size) >>> 0);
+          return true;
+        }
+        if (op3 === 0xd6) { // MOVQ xmm/m64, xmm
+          const bytes = this.readMemBlock(addr + 1, 16);
+          if (!bytes) return false;
+          const modrm = this.getCachedModRmInfo(addr, bytes, 2);
+          const src = this.readXmm64U32(modrm.reg, 0, this.scratchQwordA);
+          if (modrm.mod === 3) {
+            this.writeXmm64U32(modrm.rm, 0, src);
+            this.writeXmmU32(modrm.rm, 2, 0);
+            this.writeXmmU32(modrm.rm, 3, 0);
+          } else {
+            const ea = this.calcEffectiveAddress(modrm);
+            if (ea === null || !this.writeMem64U32(ea, src)) return false;
+          }
+          this.writeReg(REG.EIP, (addr + 3 + modrm.size) >>> 0);
+          return true;
+        }
+        if (op3 === 0xc5) { // PEXTRW r32, xmm, imm8
+          const modrm = this.readMem8(addr + 3);
+          if (modrm < 0xc0) return false;
+          const index = this.readMem8(addr + 4) & 7;
+          const pair = this.readXmmU32(modrm & 7, index >>> 1);
+          this.writeReg32ByIndex((modrm >>> 3) & 7, (pair >>> ((index & 1) * 16)) & 0xffff);
+          this.writeReg(REG.EIP, (addr + 5) >>> 0);
+          return true;
+        }
+        if (op3 === 0xb6) { // MOVZX r16, r/m8
+          const bytes = this.readMemBlock(addr + 1, 16);
+          if (!bytes) return false;
+          const modrm = this.getCachedModRmInfo(addr, bytes, 2);
+          const ea = modrm.mod === 3 ? 0 : this.calcEffectiveAddress(modrm);
+          if (ea === null) return false;
+          this.writeReg16ByIndex(modrm.reg, modrm.mod === 3 ?
+            this.readReg8ByIndex(modrm.rm) : this.readMem8(ea));
+          this.writeReg(REG.EIP, (addr + 3 + modrm.size) >>> 0);
+          return true;
+        }
+        if (op3 === 0xdc) { // PADDUSB xmm, xmm/m128
+          return this.executeBasicInstruction((addr + 1) >>> 0);
+        }
+        if (op3 === 0x5b || op3 === 0xfd) { // CVTPS2DQ / PADDW xmm, xmm/m128
+          const bytes = this.readMemBlock(addr + 1, 16);
+          if (!bytes) return false;
+          const modrm = this.getCachedModRmInfo(addr, bytes, 2);
+          const src = this.readModrmXmmSourceU32(modrm, this.scratchXmmWordsA);
+          if (!src) return false;
+          const dst = this.scratchXmmWordsB;
+          for (let i = 0; i < 4; i++) {
+            dst[i] = op3 === 0x5b ? convertSseInt32(f32BitsToNumber(src[i])) :
+              paddw32(this.readXmmU32(modrm.reg, i), src[i]);
+          }
+          this.writeXmm128U32(modrm.reg, dst);
+          this.writeReg(REG.EIP, (addr + 3 + modrm.size) >>> 0);
+          return true;
+        }
+        if (op3 === 0x6e) { // MOVD xmm, r/m32 (including the operand prefix)
+          const bytes = this.readMemBlock(addr + 1, 24);
+          if (!bytes) return false;
           const modrmInfo = this.getCachedModRmInfo(addr, bytes, 2);
-          const regIdx = modrmInfo.reg & 7;
-          const value = this.readXmm64U32(regIdx, 0, this.scratchQwordA);
+          const reg = modrmInfo.reg;
+          const ea = modrmInfo.mod === 3 ? 0 : this.calcEffectiveAddress(modrmInfo);
+          if (ea === null) return false;
+          this.scratchXmmWordsA.fill(0);
+          this.scratchXmmWordsA[0] = modrmInfo.mod === 3 ?
+            this.readReg32ByIndex(modrmInfo.rm) : this.readMem32(ea);
+          this.writeXmm128U32(reg, this.scratchXmmWordsA);
+          this.writeReg(REG.EIP, (addr + 3 + modrmInfo.size) >>> 0);
+          return true;
+        }
+        if (op3 === 0x7e) { // MOVD r/m32, xmm
+          const bytes = this.readMemBlock(addr + 1, 24);
+          if (!bytes) return false;
+          const modrmInfo = this.getCachedModRmInfo(addr, bytes, 2);
+          const value = this.readXmmScalar32Bits(modrmInfo.reg);
           if (modrmInfo.mod === 3) {
-            const dstIdx = modrmInfo.rm & 7;
-            this.writeXmm64U32(dstIdx, 0, value);
+            this.writeReg32ByIndex(modrmInfo.rm, value);
           } else {
             const ea = this.calcEffectiveAddress(modrmInfo);
-            if (ea === null) {
-              return false;
-            }
-            if (!this.writeMem64U32(ea, value)) {
-              return false;
-            }
+            if (ea === null) return false;
+            this.writeMem32(ea, value);
           }
           this.writeReg(REG.EIP, (addr + 3 + modrmInfo.size) >>> 0);
           return true;
@@ -2184,136 +2438,44 @@
         this.writeReg(REG.EIP, (addr + 6) >>> 0);
         return true;
       }
-      if (
-        op2 === 0x05 ||
-        op2 === 0x0d ||
-        op2 === 0x15 ||
-        op2 === 0x25 ||
-        op2 === 0x2d ||
-        op2 === 0x35 ||
-        op2 === 0x3d ||
-        op2 === 0xa9
-      ) {
-        const imm16 = this.readMem16((addr + 2) >>> 0) & 0xffff;
-        const ax = this.readReg(REG.EAX) & 0xffff;
-        const op = op2 === 0x05 ? 0
-          : (op2 === 0x0d ? 1
-            : (op2 === 0x15 ? 2
-              : (op2 === 0x25 ? 4
-                : (op2 === 0x2d ? 5
-                  : (op2 === 0x35 ? 6
-                    : (op2 === 0x3d ? 7 : 8))))));
-        const alu = aluBinaryWidth(op, ax, imm16, 16, this.readReg(REG.EFLAGS));
-        if (op2 !== 0x3d && op2 !== 0xa9) {
-          this.writeReg(REG.EAX, (this.readReg(REG.EAX) & 0xffff0000) | (alu.result & 0xffff));
-        }
+      // ADD, OR, ADC, SBB, AND, SUB, XOR and CMP encode the ALU operation
+      // in bits 5:3. Decode all word forms here so 0x66 stays with its opcode.
+      const alu16 = op2 < 0x40;
+      const form = op2 & 7;
+      if ((alu16 && form === 5) || op2 === 0xa9) { // AX, imm16 or TEST AX, imm16
+        const imm16 = this.readMem16((addr + 2) >>> 0);
+        const op = op2 === 0xa9 ? 8 : op2 >>> 3;
+        const alu = aluBinaryWidth(op, this.readReg16ByIndex(0), imm16, 16, this.readReg(REG.EFLAGS));
+        if (op < 7) this.writeReg16ByIndex(0, alu.result);
         this.writeReg(REG.EFLAGS, alu.flags >>> 0);
         this.writeReg(REG.EIP, (addr + 4) >>> 0);
         return true;
       }
-      if (
-        op2 === 0x89 || op2 === 0x8b ||
-        op2 === 0x01 || op2 === 0x03 ||
-        op2 === 0x09 || op2 === 0x0b ||
-        op2 === 0x21 || op2 === 0x23 ||
-        op2 === 0x29 || op2 === 0x39 ||
-        op2 === 0x2b || op2 === 0x3b ||
-        op2 === 0x85
-      ) {
+      if ((alu16 && (form === 1 || form === 3)) || op2 === 0x85 || op2 === 0x89 || op2 === 0x8b) {
         const bytes = this.readMemBlock(addr + 1, 16);
-        if (!bytes) {
-          return false;
-        }
-        const modrmInfo = this.getCachedModRmInfo(addr, bytes, 1);
-        const regVal = this.readReg16ByIndex(modrmInfo.reg);
-        let rmVal = 0;
-        if (modrmInfo.mod === 3) {
-          rmVal = this.readReg16ByIndex(modrmInfo.rm);
-        } else {
-          const ea = this.calcEffectiveAddress(modrmInfo);
-          if (ea === null) {
-            return false;
-          }
-          rmVal = this.readMem16(ea);
-        }
-        if (op2 === 0x89) { // mov r/m16, r16
-          if (modrmInfo.mod === 3) {
-            this.writeReg16ByIndex(modrmInfo.rm, regVal);
-          } else {
-            const ea = this.calcEffectiveAddress(modrmInfo);
-            if (ea === null) {
-              return false;
-            }
-            this.writeMem16(ea, regVal);
-          }
-        } else if (op2 === 0x8b) { // mov r16, r/m16
-          this.writeReg16ByIndex(modrmInfo.reg, rmVal);
-        } else if (op2 === 0x01 || op2 === 0x09 || op2 === 0x21 || op2 === 0x29) {
-          const op = op2 === 0x01 ? 0 : (op2 === 0x09 ? 1 : (op2 === 0x21 ? 4 : 5));
-          const alu = aluBinaryWidth(op, rmVal, regVal, 16, this.readReg(REG.EFLAGS));
+        if (!bytes) return false;
+        const info = this.getCachedModRmInfo(addr, bytes, 1);
+        const ea = info.mod === 3 ? null : this.calcEffectiveAddress(info);
+        if (info.mod !== 3 && ea === null) return false;
+        const toReg = (op2 & 2) !== 0;
+        const regVal = this.readReg16ByIndex(info.reg);
+        const rmVal = op2 === 0x89 ? 0 : (ea === null ? this.readReg16ByIndex(info.rm) : this.readMem16(ea));
+        let result = toReg ? rmVal : regVal;
+        let writeBack = true;
+        if (op2 !== 0x89 && op2 !== 0x8b) {
+          const op = op2 === 0x85 ? 8 : op2 >>> 3;
+          const left = toReg ? regVal : rmVal;
+          const alu = aluBinaryWidth(op, left, result, 16, this.readReg(REG.EFLAGS));
           this.writeReg(REG.EFLAGS, alu.flags >>> 0);
-          if (modrmInfo.mod === 3) {
-            this.writeReg16ByIndex(modrmInfo.rm, alu.result & 0xffff);
-          } else {
-            const ea = this.calcEffectiveAddress(modrmInfo);
-            if (ea === null) {
-              return false;
-            }
-            this.writeMem16(ea, alu.result & 0xffff);
-          }
-        } else if (op2 === 0x03 || op2 === 0x0b || op2 === 0x23 || op2 === 0x2b) {
-          const op = op2 === 0x03 ? 0 : (op2 === 0x0b ? 1 : (op2 === 0x23 ? 4 : 5));
-          const alu = aluBinaryWidth(op, regVal, rmVal, 16, this.readReg(REG.EFLAGS));
-          this.writeReg(REG.EFLAGS, alu.flags >>> 0);
-          this.writeReg16ByIndex(modrmInfo.reg, alu.result & 0xffff);
-        } else if (op2 === 0x39) {
-          const alu = aluBinaryWidth(7, rmVal, regVal, 16, this.readReg(REG.EFLAGS));
-          this.writeReg(REG.EFLAGS, alu.flags >>> 0);
-        } else if (op2 === 0x3b) {
-          const alu = aluBinaryWidth(7, regVal, rmVal, 16, this.readReg(REG.EFLAGS));
-          this.writeReg(REG.EFLAGS, alu.flags >>> 0);
-        } else if (op2 === 0x85) {
-          const alu = aluBinaryWidth(8, rmVal, regVal, 16, this.readReg(REG.EFLAGS));
-          this.writeReg(REG.EFLAGS, alu.flags >>> 0);
+          writeBack = op < 7; // CMP and TEST only update flags.
+          result = alu.result;
         }
-        this.writeReg(REG.EIP, (addr + 2 + modrmInfo.size) >>> 0);
-        return true;
-      }
-      if (op2 === 0x31 || op2 === 0x33) { // xor r/m16, r16 | xor r16, r/m16
-        const bytes = this.readMemBlock(addr + 1, 16);
-        if (!bytes) {
-          return false;
+        if (writeBack) {
+          if (toReg) this.writeReg16ByIndex(info.reg, result);
+          else if (ea === null) this.writeReg16ByIndex(info.rm, result);
+          else this.writeMem16(ea, result);
         }
-        const modrmInfo = this.getCachedModRmInfo(addr, bytes, 1);
-        const regVal = this.readReg16ByIndex(modrmInfo.reg) & 0xffff;
-        let rmVal = 0;
-        if (modrmInfo.mod === 3) {
-          rmVal = this.readReg16ByIndex(modrmInfo.rm) & 0xffff;
-        } else {
-          const ea = this.calcEffectiveAddress(modrmInfo);
-          if (ea === null) {
-            return false;
-          }
-          rmVal = this.readMem16(ea) & 0xffff;
-        }
-        const alu = op2 === 0x31
-          ? aluBinaryWidth(6, rmVal, regVal, 16, this.readReg(REG.EFLAGS))
-          : aluBinaryWidth(6, regVal, rmVal, 16, this.readReg(REG.EFLAGS));
-        this.writeReg(REG.EFLAGS, alu.flags >>> 0);
-        if (op2 === 0x31) {
-          if (modrmInfo.mod === 3) {
-            this.writeReg16ByIndex(modrmInfo.rm, alu.result & 0xffff);
-          } else {
-            const ea = this.calcEffectiveAddress(modrmInfo);
-            if (ea === null) {
-              return false;
-            }
-            this.writeMem16(ea, alu.result & 0xffff);
-          }
-        } else {
-          this.writeReg16ByIndex(modrmInfo.reg, alu.result & 0xffff);
-        }
-        this.writeReg(REG.EIP, (addr + 2 + modrmInfo.size) >>> 0);
+        this.writeReg(REG.EIP, (addr + 2 + info.size) >>> 0);
         return true;
       }
       if (op2 === 0x87) { // xchg r/m16, r16
@@ -6552,25 +6714,52 @@
         };
     
         if (prefix === 0xf3) {
-          if (op === 0x10) { // movss xmm, xmm/m32
-            const value = readSrcFloat();
-            if (value === null) {
-              return false;
+          if (op === 0x51 || op === 0xc2) { // SQRTSS / CMPSS preserve lanes 1..3
+            const src = this.readModrmXmmScalar32Bits(modrmInfo);
+            if (src === null) return false;
+            if (op === 0x51) {
+              this.writeXmmScalar32Bits(regIdx, numberToF32Bits(Math.sqrt(f32BitsToNumber(src))));
+            } else {
+              const left = this.readXmmScalar32Bits(regIdx);
+              const result = sseCompare32x4(left,0,0,0,src,0,0,0,bytes[len]);
+              this.writeXmmScalar32Bits(regIdx, result[0]);
             }
-            this.writeXmmF32(regIdx, 0, value);
+            this.writeReg(REG.EIP, (addr + len + (op === 0xc2 ? 1 : 0)) >>> 0);
+            return true;
+          }
+          if (op === 0x7e) { // MOVQ xmm, xmm/m64
+            const src = this.readModrmXmmLow64SourceU32(modrmInfo, this.scratchQwordA);
+            if (!src) return false;
+            this.writeXmm64U32(regIdx, 0, src);
+            this.writeXmmU32(regIdx, 2, 0);
+            this.writeXmmU32(regIdx, 3, 0);
+            this.writeReg(REG.EIP, (addr + len) >>> 0);
+            return true;
+          }
+          if (op === 0x10) { // movss xmm, xmm/m32
+            const bits = this.readModrmXmmScalar32Bits(modrmInfo);
+            if (bits === null) return false;
+            // Only memory loads zero the upper three lanes.
+            if (modrmInfo.mod !== 3) {
+              this.scratchXmmWordsA.fill(0);
+              this.scratchXmmWordsA[0] = bits;
+              this.writeXmm128U32(regIdx, this.scratchXmmWordsA);
+            } else {
+              this.writeXmmScalar32Bits(regIdx, bits);
+            }
             this.writeReg(REG.EIP, (addr + len) >>> 0);
             return true;
           }
           if (op === 0x11) { // movss xmm/m32, xmm
-            const value = this.readXmmF32(regIdx, 0);
+            const value = this.readXmmScalar32Bits(regIdx);
             if (modrmInfo.mod === 3) {
-              this.writeXmmF32(modrmInfo.rm, 0, value);
+              this.writeXmmScalar32Bits(modrmInfo.rm, value);
             } else {
               const ea = this.calcEffectiveAddress(modrmInfo);
               if (ea === null) {
                 return false;
               }
-              this.writeMemFloat32(ea, value);
+              this.writeMem32(ea, value);
             }
             this.writeReg(REG.EIP, (addr + len) >>> 0);
             return true;
@@ -6623,11 +6812,7 @@
             if (value === null) {
               return false;
             }
-            let out = 0;
-            if (Number.isFinite(value)) {
-              out = Math.round(value);
-            }
-            this.writeReg32ByIndex(regIdx, out | 0);
+            this.writeReg32ByIndex(regIdx, convertSseInt32(value));
             this.writeReg(REG.EIP, (addr + len) >>> 0);
             return true;
           }

@@ -15,6 +15,7 @@
     const start = startAddr >>> 0;
     const end = endAddr >>> 0;
     if (!masks || end <= start) return;
+    if (end > emulator.trackedCodeEnd) emulator.trackedCodeEnd = end;
     const firstChunk = start >>> CODE_CACHE_CHUNK_SHIFT;
     const lastChunk = (end - 1) >>> CODE_CACHE_CHUNK_SHIFT;
     for (let chunk = firstChunk; chunk <= lastChunk; chunk += 1) {
@@ -149,6 +150,70 @@
               executed += 1;
               continue;
             }
+            // Resolve direct branches from live code. Conditional back
+            // edges terminate do/while loops, JMP can close a while loop.
+            const mem = this.cpu.mem;
+            const opcode = mem[eip];
+            const loop16 = opcode === 0x67 && mem[eip+1] === 0xe2;
+            // Plain LOOP also has MMX handlers in the instruction decoder.
+            // Profile it here, then let that decoder execute the instruction.
+            if (opcode === 0xe2 && regs[REG.ECX] !== 1 && this.cpuBackend === "auto" &&
+                this.cpuWasmHelperBackend && KosEmu.emu.compileIntegerLoop && this.wasmLoopCompiles < 64 &&
+                !this.traceOpcodes && !this.traceRegs && !this.hostCallStubs?.has(eip)) {
+              const target = eip + 2 + ((mem[eip+1] << 24) >> 24);
+              if (target >= 0 && target < eip) this.noteIntegerBackEdge(target,eip);
+            }
+            const jump = opcode === 0xeb || opcode === 0xe9;
+            const nearJcc = opcode === 0x0f && mem[eip+1] >= 0x80 && mem[eip+1] <= 0x8f;
+            if ((loop16 || jump || nearJcc || (opcode >= 0x70 && opcode <= 0x7f)) &&
+                eip + (nearJcc ? 6 : opcode === 0xe9 ? 5 : loop16 ? 3 : 2) <= mem.length &&
+                !this.traceOpcodes && !this.traceRegs && !this.hostCallStubs?.has(eip)) {
+              const next = eip + (nearJcc ? 6 : opcode === 0xe9 ? 5 : loop16 ? 3 : 2);
+              const cc = (nearJcc ? mem[eip+1] : opcode) & 15;
+              let taken;
+              if (loop16) {
+                const count = (regs[REG.ECX]-1) & 65535;
+                regs[REG.ECX] = (regs[REG.ECX] & -65536) | count;
+                taken = count !== 0;
+              } else taken = jump || shared.evalJccConditionJs(cc, regs[REG.EFLAGS]);
+              const offset = nearJcc || opcode === 0xe9
+                ? this.cpu.view.getInt32(next - 4, true) : (mem[next - 1] << 24) >> 24;
+              regs[REG.EIP] = taken ? next + offset : next;
+              executed++;
+              if (taken && regs[REG.EIP] < eip &&
+                  this.cpuBackend === "auto" && this.cpuWasmHelperBackend &&
+                  KosEmu.emu.compileIntegerLoop && this.wasmLoopCompiles < 64) {
+                this.noteIntegerBackEdge(regs[REG.EIP], eip);
+              }
+              continue;
+            }
+            // A direct call or return at block entry needs no decoder or
+            // instruction cache. Read the displacement before pushing the PC.
+            if ((opcode === 0xc3 || (opcode === 0xc2 && eip + 3 <= mem.length) || (opcode === 0xe8 && eip + 5 <= mem.length)) &&
+                !this.traceOpcodes && !this.traceRegs && !this.hostCallStubs?.has(eip)) {
+              const esp = regs[REG.ESP] >>> 0;
+              if (opcode === 0xe8) {
+                const loop = this.callLoopCache.get(eip);
+                if (loop) {
+                  const n = loop(budget-executed);
+                  if (n) {
+                    executed+=n;
+                    this.sliceTimeCheckCounter-=n-1;
+                    continue;
+                  }
+                }
+                const next = eip + 5;
+                const target = next + this.cpu.view.getInt32(eip + 1, true);
+                this.writeMem32((esp - 4) >>> 0, next);
+                regs[REG.ESP] = esp - 4;
+                regs[REG.EIP] = target;
+              } else {
+                regs[REG.EIP] = this.readMem32(esp);
+                regs[REG.ESP] = esp + 4 + (opcode === 0xc2 ? this.cpu.view.getUint16(eip+1,true) : 0);
+              }
+              executed++;
+              continue;
+            }
             const softSite = this.softInstructions ? this.getSoftInstructionSite(eip) : null;
             const allowSoftBasicBlock = !!(softSite && this.canExecuteSoftInstructionInBasicBlock(softSite));
             if (allowSoftBasicBlock) {
@@ -178,8 +243,7 @@
               continue;
             }
             const b0 = this.readMem8(eip);
-            const b1 = this.readMem8((eip + 1) >>> 0);
-            if (b0 === 0xcd && b1 === 0x40) {
+            if (b0 === 0xcd && this.readMem8((eip + 1) >>> 0) === 0x40) {
               this.repeatCurrentInstruction = false;
               this.handleSyscall();
               if (!this.repeatCurrentInstruction) {
@@ -237,6 +301,7 @@
           const busyEnd = typeof this.getWallClockMs === "function" ? this.getWallClockMs() : Date.now();
           this.noteCpuBusyTime(Math.max(0, busyEnd - busyStart));
         }
+        if (this.onStartupProgress) this.onStartupProgress();
         if (!this.running) {
           return;
         }
@@ -246,7 +311,11 @@
         }
         this.presentYieldPending = false;
         const delay = this.yieldRequested ? this.yieldDelay : 0;
-        this.scheduleStep(delay);
+        // Browser event producers wake blocked guests through queueEvent.
+        // Leave timed waits and standalone runners on their normal clocks.
+        if (!(this.isBrowserMainThread && this.yieldMode === "wait" && !this.waitEventDeadlineAt)) {
+          this.scheduleStep(delay);
+        }
         if (!this._perfCalibrated && executed > 0) {
           if (!this._perfSamples) this._perfSamples = [];
           this._perfSamples.push(executed);
@@ -644,6 +713,182 @@
         return executed;
       },
 
+      noteIntegerBackEdge(start, end) {
+        const block = this.basicBlockCache.get(start);
+        // A direct CALL terminates a block, so a loop starting with one
+        // has no normal cache entry. The compiler can still inline it.
+        if (!block) {
+          if (this.cpu.mem[start]!==0xe8 || this.callLoopCache.has(start) ||
+              this.noteBasicBlockHotness(start)!==64) return;
+        } else if (block.wasmLoop || block.integerWarmup <= 0 || --block.integerWarmup !== 0) return;
+        try {
+          const run = KosEmu.emu.compileIntegerLoop(this, start, end, shared);
+          if (!run) return;
+          if (block) block.wasmLoop = run;
+          else this.callLoopCache.set(start,run);
+          this.wasmLoopCompiles++;
+        } catch (error) {
+          this.log("WASM integer loop skipped. " + error);
+        }
+      },
+
+      // Short leaf functions and their callers often alternate integer and
+      // floating point instructions. Follow the live code across forward
+      // branches and calls. Back edges return to the loop profiler.
+      executeHotPath(start, budget) {
+        const {regs,mem,view} = this.cpu;
+        if (this.segOverride || this.addrSizeOverride===16) return 0;
+        const limit = Math.min(256,budget);
+        let pc = start, count = 0, last = start;
+        while (count<limit && pc+12<=mem.length) {
+          if ((this.syscallSiteFilter[pc&4095] && this.syscallSiteSet.has(pc)) ||
+              (this.hostCallStubs.size && this.hostCallStubs.has(pc))) break;
+          const op = mem[pc], m = mem[pc+1];
+          let next = pc+1;
+          if (op>=0xd8 && op<=0xdf) {
+            const n = this.executeFloatRun(null,0,limit-count,pc);
+            if (!n) break;
+            count += n;
+            last = this.lastEip;
+            pc = regs[8];
+            continue;
+          } else if (op===0xe8) {
+            const sp = (regs[4]-4)>>>0;
+            if (sp+4>mem.length) break;
+            next = (pc+5+view.getInt32(pc+1,true))>>>0;
+            this.writeMem32(sp,pc+5);
+            regs[4] = sp;
+          } else if (op===0xc3) {
+            if (regs[4]+4>mem.length) break;
+            next = view.getUint32(regs[4],true);
+            regs[4] += 4;
+          } else if ((op>=0x70 && op<=0x7f) || op===0xeb) {
+            const take=op===0xeb || shared.evalJccConditionJs(op&15,regs[9]);
+            if (take && m>=128) break;
+            next = pc+2+(take ? m : 0);
+          } else if (op===0x0f && m>=0x80 && m<=0x8f) {
+            const disp=view.getInt32(pc+2,true);
+            if (disp<0) break;
+            next=pc+6+(shared.evalJccConditionJs(m&15,regs[9]) ? disp : 0);
+          } else if (op===0xf3 && m===0xab && !(regs[9]&0x400) && !this.segES &&
+                     !(regs[7]&3) && this.cpu.u32 && regs[7]+4*regs[1]<=mem.length) {
+            const first=regs[7]>>>2, end=first+regs[1];
+            this.invalidateBasicBlocksForWrite(regs[7],4*regs[1]);
+            this.cpu.u32.fill(regs[0],first,end);
+            regs[7]=end*4;
+            regs[1]=0;
+            next=pc+2;
+          } else if (op>=0xb8 && op<=0xbf) {
+            regs[op&7] = view.getUint32(pc+1,true);
+            next = pc+5;
+          } else if (op===0xa1 || op===0xa3) {
+            const addr = view.getUint32(pc+1,true);
+            if (addr+4>mem.length) break;
+            if (op===0xa1) regs[0] = view.getUint32(addr,true);
+            else this.writeMem32(addr,regs[0]);
+            next = pc+5;
+          } else if (op>=0x40 && op<=0x4f) {
+            const i=op&7, a=regs[i], inc=op<0x48;
+            const value=inc ? a+1 : a-1;
+            const flags=inc ? shared.updateAddFlags32Js(regs[9],a,1,value) :
+              shared.updateSubFlags32Js(regs[9],a,1,value);
+            regs[9]=(flags&~1)|(regs[9]&1);
+            regs[i]=value;
+          } else if (op===0xff && (m===5 || m===13)) {
+            const addr=view.getUint32(pc+2,true);
+            if (addr+4>mem.length) break;
+            const a=view.getUint32(addr,true), value=m===5 ? a+1 : a-1;
+            const flags=m===5 ? shared.updateAddFlags32Js(regs[9],a,1,value) :
+              shared.updateSubFlags32Js(regs[9],a,1,value);
+            regs[9]=(flags&~1)|(regs[9]&1);
+            this.writeMem32(addr,value);
+            next=pc+6;
+          } else if (op===0xc1 && m>=0xe0 && (m>>3)!==30) {
+            const shift=shared.shiftRotateJs(regs[m&7],mem[pc+2],32,(m>>3)&7,regs[9]);
+            if (!shift.ok) break;
+            regs[m&7]=shift.result;
+            regs[9]=shift.flags;
+            next=pc+3;
+          } else if (op===0xf7 && (m&0xf8)===0xf0 && !regs[2] && regs[m&7]) {
+            const divisor=regs[m&7], dividend=regs[0];
+            regs[0]=Math.floor(dividend/divisor);
+            regs[2]=dividend%divisor;
+            next=pc+2;
+          } else if ((op===0x69 || op===0x6b) && m>=192) {
+            const a=regs[m&7]|0;
+            const b=op===0x69 ? view.getInt32(pc+2,true) : view.getInt8(pc+2);
+            const value=Math.imul(a,b);
+            regs[(m>>3)&7]=value;
+            regs[9]=(regs[9]&~0x801)|(a*b!==value ? 0x801 : 0);
+            next=pc+(op===0x69 ? 6 : 3);
+          } else if (op===0x05 || op===0x3d || op===0x2d) {
+            const a=regs[0], b=view.getUint32(pc+1,true);
+            const result=op===0x05 ? a+b : a-b;
+            regs[9]=op===0x05 ? shared.updateAddFlags32Js(regs[9],a,b,result) :
+              shared.updateSubFlags32Js(regs[9],a,b,result);
+            if (op!==0x3d) regs[0]=result;
+            next=pc+5;
+          } else if (op===0x89 || op===0x8b || op===0x39 || op===0x3b ||
+                     op===1 || op===3 || op===0x29 || op===0x2b || op===0x31 ||
+                     op===0x83 || (op===0x0f && m===0xaf)) {
+            const mul=op===0x0f;
+            const mod=mul ? mem[pc+2] : m;
+            const r=(mod>>3)&7, b=mod&7;
+            if (op===0x83 && r!==0 && r!==5 && r!==7) break;
+            next=pc+(mul?3:2);
+            let addr=0;
+            if (mod<192) {
+              if (b===4) {
+                const sib=mem[next++], index=(sib>>3)&7;
+                if (index!==4) addr=regs[index]<<(sib>>6);
+                if ((sib&7)!==5 || mod>=64) addr+=regs[sib&7];
+                else { addr+=view.getInt32(next,true); next+=4; }
+              } else if (b===5 && mod<64) {
+                addr=view.getUint32(next,true);
+                next+=4;
+              } else addr=regs[b];
+              if (mod>=128) { addr+=view.getInt32(next,true); next+=4; }
+              else if (mod>=64) addr+=view.getInt8(next++);
+              addr >>>= 0;
+              if (addr+4>mem.length) break;
+            }
+            const rm=mod>=192 ? regs[b] : view.getUint32(addr,true);
+            const destReg=op!==0x83 && !!(op&2);
+            const left=destReg ? regs[r] : rm;
+            const right=op===0x83 ? view.getInt8(next++)>>>0 : destReg ? rm : regs[r];
+            let value=right;
+            if (mul) {
+              value=Math.imul(left,right);
+              const overflow=(left|0)*(right|0)!==value;
+              regs[9]=(regs[9]&~0x801)|(overflow?0x801:0);
+            } else if (op===1 || op===3 || (op===0x83 && r===0)) {
+              value=left+right;
+              regs[9]=shared.updateAddFlags32Js(regs[9],left,right,value);
+            } else if (op===0x31) {
+              value=left^right;
+              regs[9]=shared.updateLogicFlags32Js(regs[9],value);
+            } else if (op!==0x89 && op!==0x8b) {
+              value=left-right;
+              regs[9]=shared.updateSubFlags32Js(regs[9],left,right,value);
+            }
+            if (op!==0x39 && op!==0x3b && !(op===0x83 && r===7)) {
+              if (destReg) regs[r]=value;
+              else if (mod>=192) regs[b]=value;
+              else this.writeMem32(addr,value);
+            }
+          } else break;
+          count++;
+          last=pc;
+          pc=next;
+        }
+        if (count) {
+          regs[8]=pc;
+          this.lastEip=last;
+          this.sliceTimeCheckCounter -= count-1;
+        }
+        return count;
+      },
+
       executeCachedBasicBlock(eip, budget) {
         if (!this.basicBlockCache.size || budget <= 0) {
           return 0;
@@ -656,6 +901,47 @@
           return 0;
         }
         this.basicBlockHits += 1;
+        if (block.jitEnabled && !this.traceOpcodes && !this.traceRegs) {
+          // Profile all basic blocks, including straight-line code shared by
+          // many callers. A loop can supersede an individual block later.
+          const hits = ++block.executions;
+          if (hits === 1 && KosEmu.emu.reuseWasmCode) {
+            try {
+              block.wasmLoop = KosEmu.emu.reuseWasmCode(this, block, shared, false);
+              if (block.wasmLoop) block.loopWarmup = 0;
+              else if (block.blockThreshold) block.wasmBlock = KosEmu.emu.reuseWasmCode(this, block, shared, true);
+            } catch (error) {
+              this.log("WASM cache lookup skipped. " + error);
+            }
+          }
+          if (hits === block.blockThreshold && !block.wasmLoop && !block.wasmBlock && this.wasmBlockCompiles < 64) {
+            try {
+              block.wasmBlock = KosEmu.emu.compileIntegerLoop(this, block.start, block.end, shared, block.entries);
+              if (block.wasmBlock) this.wasmBlockCompiles++;
+            } catch (error) {
+              this.log("WASM block skipped. " + error);
+            }
+          }
+          if (block.loopWarmup && --block.loopWarmup === 0 && this.wasmLoopCompiles < 64) {
+            try {
+              block.wasmLoop = KosEmu.emu.compileWasmLoop(this, block, shared);
+              if (block.wasmLoop) this.wasmLoopCompiles++;
+            } catch (error) {
+              this.log("WASM loop compilation skipped. " + error);
+            }
+          }
+          const compiled = block.wasmLoop || block.wasmBlock;
+          if (compiled) {
+            const count = compiled(budget);
+            if (count) {
+              this.sliceTimeCheckCounter -= count - 1;
+              return count;
+            }
+          } else if (hits>=32 && hits>=block.blockThreshold && budget>1) {
+            const count = this.executeHotPath(start,budget);
+            if (count) return count;
+          }
+        }
         if (
           block.simplePlan &&
           (block.entries.length >>> 0) <= (budget >>> 0)
@@ -673,6 +959,19 @@
             break;
           }
           this.lastEip = entry.addr >>> 0;
+          if (block.floatOps && !this.traceOpcodes && !this.traceRegs) {
+            const opcode = this.cpu.mem[entry.addr];
+            if ((opcode >= 0xd8 && opcode <= 0xdf) || opcode === 0x0f || opcode === 0xf3) {
+              const count = this.executeFloatRun(entries,i,Math.min(entries.length,i+budget-executed));
+              if (count) {
+                i += count-1;
+                executed += count;
+                this.sliceTimeCheckCounter -= count-1;
+                if (this.shouldYieldForTimeslice()) break;
+                continue;
+              }
+            }
+          }
           const ok = this.executeBasicBlockInstruction(entry.addr);
           if (!ok) {
             this.invalidateBasicBlock(block.start);
@@ -728,6 +1027,7 @@
 
       clearBasicBlockCache() {
         this.basicBlockCache.clear();
+        this.callLoopCache.clear();
         this.basicBlockPageMap.clear();
       },
 
@@ -758,6 +1058,20 @@
           entries,
           pages: [],
           simplePlan: plan,
+          floatOps: this.cpuBackend === "auto" && entries.length >= 2 && entries.some(entry => {
+            const op = this.cpu.mem[entry.addr];
+            return (op >= 0xd8 && op <= 0xdf) || op === 0xf3 || op === 0x0f;
+          }),
+          loopWarmup: this.cpuBackend === "auto" && this.cpuWasmHelperBackend &&
+            KosEmu.emu.compileWasmLoop && (this.cpu?.mem || this.imageData)?.[end] === 0x75 ? 32 : 0,
+          jitEnabled: !!(this.cpuBackend === "auto" && this.cpuWasmHelperBackend && KosEmu.emu.compileIntegerLoop),
+          executions: 0,
+          // Tiny blocks are cheaper to replay from the decoded JS plan.
+          // Amortize compilation over at least 1,024 guest instructions.
+          blockThreshold: entries.length >= (plan ? 8 : 4) ? Math.max(64, Math.ceil(1024 / entries.length)) : 0,
+          wasmBlock: null,
+          wasmLoop: null,
+          integerWarmup: 64,
           preferWasmSimpleBackend: false
         };
         if (
@@ -2028,7 +2342,8 @@
         }
         const regs = this.cpu.regs;
         const plan = block.simplePlan;
-        if (typeof executeSimpleBlockJsFast === "function" && this.cpuBackend === "js") {
+        if (typeof executeSimpleBlockJsFast === "function" &&
+            (this.cpuBackend === "js" || (this.cpuBackend === "auto" && !block.preferWasmSimpleBackend))) {
           const result = executeSimpleBlockJsFast(
             plan.words,
             plan.wordCount >>> 0,
@@ -2306,13 +2621,15 @@
 
       invalidateBasicBlocksForWrite(addr, size) {
         const start = addr >>> 0;
+        // Most guest writes touch the heap or stack beyond the highest
+        // decoded byte. Include newly loaded library code in this bound.
+        if (start >= this.trackedCodeEnd && start + size <= 0x100000000) return;
         const byteCount = size >>> 0;
         if (!byteCount) {
           return;
         }
-        if (this.processReservedSize && start >= this.processReservedSize) {
-          return;
-        }
+        // Loaded libraries and generated code may live above the original
+        // image reservation. The code masks cover those addresses too.
         if (!this.writeMayAffectTrackedCode(start, byteCount)) {
           return;
         }

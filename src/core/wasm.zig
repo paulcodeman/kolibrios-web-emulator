@@ -1254,7 +1254,7 @@ pub export fn sse_binary_float(left: f64, right: f64, op: u32) f64 {
 }
 
 pub export fn sse_compare_code(left: f64, right: f64) u32 {
-    if (!std.math.isFinite(left) or !std.math.isFinite(right)) {
+    if (std.math.isNan(left) or std.math.isNan(right)) {
         return 3;
     }
     if (left == right) {
@@ -1312,7 +1312,7 @@ fn sseBinaryFloat32Impl(left: f32, right: f32, op: u32) f32 {
 }
 
 fn sseCompareCode32(left: f32, right: f32) u32 {
-    if (!std.math.isFinite(left) or !std.math.isFinite(right)) {
+    if (std.math.isNan(left) or std.math.isNan(right)) {
         return 3;
     }
     if (left == right) {
@@ -1619,7 +1619,8 @@ pub export fn shift_rotate_exec(value: u32, count: u32, width_bits: u32, mode: u
                 cf = if ((v & sign_bit) != 0) @as(u32, 1) else @as(u32, 0);
             } else {
                 cf = shr32(v, c - 1) & 1;
-                result = jsSignedShiftRight(v, c) & mask;
+                const extended = (v ^ sign_bit) -% sign_bit;
+                result = jsSignedShiftRight(extended, c) & mask;
             }
             next = flags & ~ALU_FLAG_MASK;
             if (cf != 0) {

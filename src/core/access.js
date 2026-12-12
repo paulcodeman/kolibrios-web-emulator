@@ -15,6 +15,7 @@
     const start = startAddr >>> 0;
     const end = endAddr >>> 0;
     if (!masks || end <= start) return;
+    if (end > emulator.trackedCodeEnd) emulator.trackedCodeEnd = end;
     const firstChunk = start >>> CODE_CACHE_CHUNK_SHIFT;
     const lastChunk = (end - 1) >>> CODE_CACHE_CHUNK_SHIFT;
     for (let chunk = firstChunk; chunk <= lastChunk; chunk += 1) {
@@ -637,7 +638,7 @@
         if ((start + 4) > cpu.mem.length) {
           if (!this.checkInterpreterMem(start, 4)) return 0;
         }
-        if ((start & 3) === 0) return cpu.u32[start >>> 2] >>> 0;
+        if ((start & 3) === 0 && cpu.u32) return cpu.u32[start >>> 2] >>> 0;
         return cpu.view.getUint32(start, true) >>> 0;
       },
 
@@ -726,7 +727,7 @@
           this.invalidateBasicBlocksForWrite(start, 4);
         }
         const v = value >>> 0;
-        if ((start & 3) === 0) {
+        if ((start & 3) === 0 && cpu.u32) {
           cpu.u32[start >>> 2] = v;
         } else {
           cpu.view.setUint32(start, v, true);
@@ -742,30 +743,20 @@
         if ((start + blockSize) > mem.length && !this.checkInterpreterMem(start, blockSize)) {
           return null;
         }
+        // A four-entry LRU thrashes on even short x86 loops. Keep live
+        // views indexed by address and length, never copies of guest code.
+        if (blockSize > 32) return mem.subarray(start, start + blockSize);
         const cache = this._memBlockCache;
-        if (cache) {
-          const entry0 = cache[0];
-          if (entry0.mem === mem && entry0.start === start && entry0.size === blockSize) {
-            return entry0.view;
-          }
-          for (let i = 1; i < cache.length; i += 1) {
-            const entry = cache[i];
-            if (entry.mem === mem && entry.start === start && entry.size === blockSize) {
-              cache[i] = cache[0];
-              cache[0] = entry;
-              return entry.view;
-            }
-          }
+        const prev = this._lastMemBlock;
+        if (prev && prev.mem === mem && prev.start === start && prev.size === blockSize) return prev.view;
+        const slot = ((Math.imul(start, 2654435761) >>> 24) ^ blockSize) & 255;
+        const hit = cache[slot];
+        if (hit && hit.mem === mem && hit.start === start && hit.size === blockSize) {
+          this._lastMemBlock = hit;
+          return hit.view;
         }
         const view = mem.subarray(start, start + blockSize);
-        if (!cache) {
-          this._memBlockCache = [{ mem, start, size: blockSize, view }];
-        } else if (cache.length < 4) {
-          cache.unshift({ mem, start, size: blockSize, view });
-        } else {
-          cache.pop();
-          cache.unshift({ mem, start, size: blockSize, view });
-        }
+        this._lastMemBlock = cache[slot] = {mem, start, size: blockSize, view};
         return view;
       },
 

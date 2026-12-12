@@ -391,6 +391,7 @@
           at: now,
           busyMs
         });
+        if (!this.hasPolledEvents) this.startupComputeMs += busyMs;
         this.cpuBusySampleTotalMs = (Number(this.cpuBusySampleTotalMs) || 0) + busyMs;
         this.trimCpuBusySamples(now);
         if (this.hostSession && typeof this.hostSession.noteCpuBusyTime === "function") {
@@ -1685,6 +1686,21 @@
         if (x1 <= x0 || y1 <= y0) {
           return;
         }
+        const surface = this.surface;
+        const buffer = surface.rectBuffer ? surface.rectBuffer(x0,y0,x1,y1) : surface.buffer32;
+        if (buffer instanceof Uint32Array) {
+          const packed = KosEmu.gfx.surface.packColor(color);
+          const stride = surface.width;
+          if (!x0 && x1 === stride) {
+            buffer.fill(packed, y0 * stride, y1 * stride);
+          } else {
+            for (let row = y0 * stride; row < y1 * stride; row += stride) {
+              buffer.fill(packed, row + x0, row + x1);
+            }
+          }
+          surface.markDirty?.(x0, y0, x1 - x0, y1 - y0);
+          return;
+        }
         for (let yy = y0; yy < y1; yy += 1) {
           for (let xx = x0; xx < x1; xx += 1) {
             this.surface.setPixel(xx, yy, color);
@@ -2526,8 +2542,14 @@
         if (max && nextSize > max) {
           return false;
         }
-        const nextMem = new Uint8Array(nextSize);
+        const nextMem = this.allocateGuestMemory(nextSize);
         nextMem.set(this.cpu.mem);
+        if (this.wasmLoopCompiles) {
+          this.clearBasicBlockCache();
+          this.wasmLoopCompiles = 0;
+        }
+        this._lastMemBlock = null;
+        this._memBlockCache.fill(null);
         this.cpu.mem = nextMem;
         this.cpu.view = new DataView(nextMem.buffer);
         this.cpu.u32 = new Uint32Array(nextMem.buffer);
