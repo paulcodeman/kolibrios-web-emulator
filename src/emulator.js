@@ -569,7 +569,7 @@ function x87Fprem1Js(st0, st1) {
     return NaN;
   }
   const quotient = a / b;
-  const q = Math.round(quotient);
+  const q = roundTiesToEven(quotient);
   return a - b * q;
 }
 
@@ -4460,6 +4460,9 @@ class Emulator {
     divideFullWidth,
     x87F2xm1,
     x87Fyl2x,
+    x87Fyl2xp1,
+    x87Fprem,
+    x87Fprem1,
     x87Tan,
     x87Atan2,
     x87Sqrt,
