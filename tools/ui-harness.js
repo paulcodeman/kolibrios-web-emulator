@@ -38,12 +38,9 @@ const SCRIPT_LIST = [
   "../src/gfx/surface.js",
   "../src/core/access.js",
   "../src/libs/registry.js",
-  "../src/libs/http.obj.js",
-  "../src/libs/cnv_png.obj.js",
-  "../src/libs/libimg.obj.js",
-  "../src/libs/libini.obj.js",
   "../src/libs/runtime.js",
   "../src/host/environment.js",
+  "../src/core/wasm-loop.js",
   "../src/core/runtime.js",
   "../src/core/execute.js",
   "../src/syscall/dispatcher.js",
@@ -378,7 +375,7 @@ class HeadlessUiHarness {
     this.launchDelayMs = Math.max(0, opts.launchDelayMs | 0 || 80);
     this.actionDelayMs = Math.max(0, opts.actionDelayMs | 0 || 12);
     this.defaultTimeoutMs = Math.max(50, opts.defaultTimeoutMs | 0 || 2000);
-    this.cpuBackendMode = normalizeCpuBackendMode(opts.cpuBackend || process.env.KOS_CPU_BACKEND);
+    this.cpuBackendMode = normalizeCpuBackendMode(opts.cpuBackend || process.env.KOS_CPU_BACKEND || "auto");
     this.nextPid = 1;
     this.nextSlot = 1;
     this.zCounter = 1;
@@ -1591,7 +1588,13 @@ class HeadlessUiHarness {
     process.emulator.onWindowResize = (width, height) => {
       process.surface.resize(Math.max(1, width | 0), Math.max(1, height | 0));
     };
+    let firstGeometry = true;
     process.emulator.onWindowGeometry = (x, y) => {
+      if (firstGeometry && process.threadLaunchSpec &&
+          (!this.activeProcess?.emulator?.windowDefined || this.activeProcess.threadGroupId === process.threadGroupId)) {
+        this.setActiveProcess(process);
+      }
+      firstGeometry = false;
       const bounded = this.normalizeWindowPosition(
         x | 0,
         y | 0,
@@ -1618,7 +1621,7 @@ class HeadlessUiHarness {
     this.applySystemStyleToEmulator(process.emulator, null, { queueRedraw: false, wake: false });
     process.emulator.run();
     this.registerProcess(process);
-    this.setActiveProcess(process);
+    if (!process.threadLaunchSpec) this.setActiveProcess(process);
     return process;
   }
 

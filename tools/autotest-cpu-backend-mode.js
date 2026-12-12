@@ -909,6 +909,23 @@ try {
     );
   }
 
+  for (const backend of [jsBackend, wasmBackend]) {
+    for (const [width, value, count, expected, carry] of [
+      [8, 0xfb, 2, 0xfe, 1],
+      [8, 0xd0, 2, 0xf4, 0],
+      [8, 0x80, 7, 0xff, 0],
+      [8, 0x7f, 2, 0x1f, 1],
+      [16, 0x8001, 1, 0xc000, 1],
+      [32, 0x80000000, 1, 0xc0000000, 0]
+    ]) {
+      const sar = backend.shiftRotate(value, count, width, 7, 0x203);
+      assertEq(sar.result, expected, `SAR ${width} should preserve sign`);
+      assertEq(sar.flags & 1, carry, `SAR ${width} carry`);
+      const shr = backend.shiftRotate(value, count, width, 5, 0x203);
+      assertEq(shr.result, value >>> count, `SHR ${width} should zero-fill`);
+    }
+  }
+
   for (const width of widths) {
     for (const mode of rotateModes) {
       for (let count = 0; count <= 33; count += 1) {

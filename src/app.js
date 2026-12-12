@@ -16,6 +16,12 @@
     window.addEventListener("DOMContentLoaded", () => {
       const pageConfig = window.KosEmuPageConfig || null;
       const params = new URLSearchParams(location.search);
+      // Some guest programs choose their own sleep duration from the
+      // reported clock. Keep the system timer and CPU budget independent.
+      const cpuMHz = Number(params.get("cpuMHz"));
+      if (Number.isInteger(cpuMHz) && cpuMHz >= 1 && cpuMHz <= 4294) {
+        KosEmu.config = {...KosEmu.config, cpuFreqHz: cpuMHz * 1000000};
+      }
       const nativeBuild = params.get("kstudio-build") === "cmm";
       const nativeRun = params.get("kstudio-run") === "1";
       const app = new App();

@@ -5,8 +5,10 @@ const DEFAULT_ROOT = process.env.KOS_ROOT || "C:\\Users\\Paul\\Desktop\\Kem\\kol
 
 async function main() {
   const rootDir = path.resolve(process.argv[2] || DEFAULT_ROOT);
-  const target = path.join(rootDir, "EOLITE");
+  const legacy = path.join(rootDir, "EOLITE");
+  const target = require("node:fs").existsSync(legacy) ? legacy : path.join(rootDir, "File Managers", "EOLITE");
   const harness = new HeadlessUiHarness({
+    rootDir,
     launchDelayMs: 220,
     defaultTimeoutMs: 5000
   });

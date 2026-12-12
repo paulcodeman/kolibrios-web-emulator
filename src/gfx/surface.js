@@ -52,7 +52,43 @@
     }
   }
 
-class WebGLSurface {
+// Keep the CPU buffer authoritative for screen reads and screenshots.
+class DisplaySurface {
+  constructor() {
+    this.resetDamage();
+  }
+
+  resetDamage() {
+    this.left = this.top = Infinity;
+    this.right = this.bottom = 0;
+  }
+
+  markDirty(x, y, w, h) {
+    this.left = Math.min(this.left, x);
+    this.top = Math.min(this.top, y);
+    this.right = Math.max(this.right, x + w);
+    this.bottom = Math.max(this.bottom, y + h);
+  }
+
+  damageAll() {
+    this.left = this.top = 0;
+    this.right = this.width;
+    this.bottom = this.height;
+  }
+
+  clear(color) {
+    this.buffer32.fill(packColor(color));
+    this.damageAll();
+  }
+
+  setPixel(x, y, color) {
+    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
+    this.buffer32[y * this.width + x] = packColor(color);
+    this.markDirty(x, y, 1, 1);
+  }
+}
+
+class WebGLSurface extends DisplaySurface {
   static tryCreate(canvas, width, height) {
     const gl = canvas.getContext("webgl2", {
       alpha: false,
@@ -71,6 +107,7 @@ class WebGLSurface {
   }
 
   constructor(canvas, gl, width, height) {
+    super();
     this.canvas = canvas;
     this.gl = gl;
     this.maxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
@@ -79,12 +116,25 @@ class WebGLSurface {
     this.boundContextLost = (event) => this.handleContextLost(event);
     this.program = this.createProgram();
     this.vao = this.createGeometry();
-    this.texture = this.gl.createTexture();
+    this.texture = gl.createTexture();
+    this.imageTexture = gl.createTexture();
+    this.paletteTexture = gl.createTexture();
+    this.imageBytes = new Uint8Array(0);
+    this.palette = new Uint32Array(256);
+    this.paletteBytes = new Uint8Array(this.palette.buffer);
+    this.gpuImageDraws = this.gpuUploadBytes = 0;
+    for (const texture of [this.imageTexture, this.paletteTexture]) {
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    }
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.paletteTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.activeTexture(gl.TEXTURE0);
     this.gl.pixelStorei(this.gl.UNPACK_ALIGNMENT, 1);
-    this.width = 1;
+    this.width = 0;
     this.height = 1;
-    this.buffer32 = new Uint32Array(1);
-    this.buffer8 = new Uint8Array(this.buffer32.buffer);
     this.resize(width, height);
     this.claimWebGLSlot();
     this.canvas.addEventListener("webglcontextlost", this.boundContextLost, false);
@@ -135,8 +185,98 @@ class WebGLSurface {
 
     this.width = size.width;
     this.height = size.height;
-    this.buffer32 = nextBuffer.buffer32;
-    this.buffer8 = nextBuffer.buffer8;
+    this.image = null;
+    this.pixels = nextBuffer;
+    this.damageAll();
+  }
+
+  // Snapshot at syscall time. Guest memory can change before presentation.
+  // CPU readers and mixed drawing operations need the same RGBA pixels,
+  // but consecutive frames can replace the snapshot without expanding it.
+  stageImage(mem, start, w, h, x, y, stride, format, palette) {
+    if (this.contextLost || w*h < 4096 || (this.right &&
+        (this.left < x || this.top < y || this.right > x+w || this.bottom > y+h))) return false;
+    const prev = this.image;
+    if (prev && (prev.x !== x || prev.y !== y || prev.w !== w || prev.h !== h)) this.expandImage();
+    const row = w * (format >> 3);
+    const length = row*h;
+    if (this.imageBytes.length < length) this.imageBytes = new Uint8Array(length);
+    if (stride === row) this.imageBytes.set(mem.subarray(start, start+length));
+    else for (let i=0;i<h;i++) {
+      const offset = start+i*stride;
+      this.imageBytes.set(mem.subarray(offset, offset+row), i*row);
+    }
+    if (palette) this.palette.set(palette.subarray(0,256));
+    this.image = {x,y,w,h,format,length};
+    this.markDirty(x,y,w,h);
+    return true;
+  }
+
+  expandImage() {
+    const {x,y,w,h,format} = this.image;
+    const dst = this.pixels.buffer32, src = this.imageBytes;
+    let pos = 0;
+    for (let i=0;i<h;i++) {
+      let out = (y+i)*this.width+x;
+      if (format === 8) {
+        for (let j=0;j<w;j++) dst[out++] = this.palette[src[pos++]];
+      } else if (format === 9) {
+        for (let j=0;j<w;j++) dst[out++] = 0xff000000 | src[pos++]*0x010101;
+      } else {
+        for (let j=0;j<w;j++,pos+=format>>3) {
+          dst[out++] = 0xff000000 | src[pos]<<16 | src[pos+1]<<8 | src[pos+2];
+        }
+      }
+    }
+    this.image = null;
+  }
+
+  overlapsImage(x,y,right,bottom) {
+    const img = this.image;
+    return img && x < img.x+img.w && y < img.y+img.h && right > img.x && bottom > img.y;
+  }
+
+  rectBuffer(x,y,right,bottom) {
+    if (this.overlapsImage(x,y,right,bottom)) return this.buffer32;
+    // Flush a staged image before a disjoint primitive. Keep the CPU copy
+    // lazy, and upload only the changed border in the next presentation.
+    if (this.image && this.right && this.overlapsImage(this.left,this.top,this.right,this.bottom)) this.present();
+    return this.pixels.buffer32;
+  }
+
+  get buffer32() {
+    if (this.image) this.expandImage();
+    return this.pixels.buffer32;
+  }
+
+  get buffer8() {
+    if (this.image) this.expandImage();
+    return this.pixels.buffer8;
+  }
+
+  uploadImage() {
+    const gl = this.gl;
+    const {x,y,w,h,format,length} = this.image;
+    gl.viewport(x,this.height-y-h,w,h);
+    gl.uniform1i(this.formatLocation,format);
+    if (format === 8) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,256,1,gl.RGBA,gl.UNSIGNED_BYTE,this.paletteBytes);
+      gl.activeTexture(gl.TEXTURE0);
+      this.gpuUploadBytes += 1024;
+    }
+    gl.bindTexture(gl.TEXTURE_2D,this.imageTexture);
+    const type = format < 16 ? gl.RED : format === 24 ? gl.RGB : gl.RGBA;
+    if (this.rawWidth !== w || this.rawHeight !== h || this.rawType !== type) {
+      gl.texImage2D(gl.TEXTURE_2D,0,type === gl.RED ? gl.R8 : type,w,h,0,type,gl.UNSIGNED_BYTE,this.imageBytes);
+      this.rawWidth = w;
+      this.rawHeight = h;
+      this.rawType = type;
+    } else {
+      gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,w,h,type,gl.UNSIGNED_BYTE,this.imageBytes);
+    }
+    this.gpuImageDraws++;
+    this.gpuUploadBytes += length;
   }
 
   claimWebGLSlot() {
@@ -165,17 +305,6 @@ class WebGLSurface {
     this.releaseWebGLSlot();
   }
 
-  clear(color) {
-    this.buffer32.fill(packColor(color));
-  }
-
-  setPixel(x, y, color) {
-    if (x < 0 || y < 0 || x >= this.width || y >= this.height) {
-      return;
-    }
-    this.buffer32[y * this.width + x] = packColor(color);
-  }
-
   present() {
     if (!this.gl || this.contextLost) {
       return;
@@ -187,23 +316,31 @@ class WebGLSurface {
       return;
     }
     gl.disable(gl.BLEND);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    // External buffer writers may present without a damage notification.
+    if (!this.right) this.damageAll();
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
-    gl.bindTexture(gl.TEXTURE_2D, this.texture);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      this.width,
-      this.height,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      this.buffer8
-    );
+    const w = this.right - this.left;
+    const h = this.bottom - this.top;
+    const image = this.image;
+    if (image && image.x === this.left && image.y === this.top && image.w === w && image.h === h) {
+      this.uploadImage();
+    } else {
+      gl.viewport(0,0,this.width,this.height);
+      gl.uniform1i(this.formatLocation,0);
+      gl.bindTexture(gl.TEXTURE_2D, this.texture);
+      if (w !== this.width) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, this.width);
+      if (this.overlapsImage(this.left,this.top,this.right,this.bottom)) this.expandImage();
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, this.left, this.top, w, h, gl.RGBA,
+        gl.UNSIGNED_BYTE, this.pixels.buffer8, (this.top * this.width + this.left) * 4);
+      if (w !== this.width) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      // The preserved framebuffer may contain regions drawn from imageTexture.
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(this.left,this.height-this.bottom,w,h);
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.SCISSOR_TEST);
+    this.resetDamage();
   }
 
   verifyPresent() {
@@ -231,6 +368,8 @@ class WebGLSurface {
       try {
         if (this.texture) {
           gl.deleteTexture(this.texture);
+          gl.deleteTexture(this.imageTexture);
+          gl.deleteTexture(this.paletteTexture);
         }
         if (this.vao) {
           gl.deleteVertexArray(this.vao);
@@ -269,11 +408,22 @@ class WebGLSurface {
     `;
     const fsSource = `#version 300 es
       precision highp float;
-      uniform sampler2D u_tex;
+      uniform highp sampler2D u_tex;
+      uniform highp sampler2D u_palette;
+      uniform int u_format;
       in vec2 v_uv;
       out vec4 outColor;
       void main() {
-        outColor = texture(u_tex, v_uv);
+        vec4 pixel = texture(u_tex, v_uv);
+        if (u_format == 8) {
+          outColor = texelFetch(u_palette, ivec2(int(pixel.r*255.0+0.5), 0), 0);
+        } else if (u_format == 9) {
+          outColor = vec4(pixel.rrr, 1.0);
+        } else if (u_format != 0) {
+          outColor = vec4(pixel.bgr, 1.0);
+        } else {
+          outColor = pixel;
+        }
       }
     `;
 
@@ -292,6 +442,8 @@ class WebGLSurface {
     gl.deleteShader(fs);
 
     gl.useProgram(program);
+    this.formatLocation = gl.getUniformLocation(program, "u_format");
+    gl.uniform1i(gl.getUniformLocation(program, "u_palette"), 1);
     const texLoc = gl.getUniformLocation(program, "u_tex");
     if (texLoc) {
       gl.uniform1i(texLoc, 0);
@@ -345,8 +497,9 @@ class WebGLSurface {
   }
 }
 
-class Canvas2DSurface {
+class Canvas2DSurface extends DisplaySurface {
   constructor(canvas, width, height) {
+    super();
     this.canvas = canvas;
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) {
@@ -380,21 +533,14 @@ class Canvas2DSurface {
     this.height = size.height;
     this.imageData = nextImageData;
     this.buffer32 = new Uint32Array(this.imageData.data.buffer);
-  }
-
-  clear(color) {
-    this.buffer32.fill(packColor(color));
-  }
-
-  setPixel(x, y, color) {
-    if (x < 0 || y < 0 || x >= this.width || y >= this.height) {
-      return;
-    }
-    this.buffer32[y * this.width + x] = packColor(color);
+    this.damageAll();
   }
 
   present() {
-    this.ctx.putImageData(this.imageData, 0, 0);
+    if (!this.right) this.damageAll();
+    this.ctx.putImageData(this.imageData, 0, 0, this.left, this.top,
+      this.right - this.left, this.bottom - this.top);
+    this.resetDamage();
   }
 
   verifyPresent() {
@@ -413,8 +559,6 @@ class HeadlessSurface {
   constructor(width, height) {
     this.width = 1;
     this.height = 1;
-    this.buffer32 = new Uint32Array(1);
-    this.buffer8 = new Uint8Array(this.buffer32.buffer);
     this.resize(width, height);
   }
 
@@ -488,6 +632,7 @@ class HeadlessSurface {
   }
 
   KosEmu.gfx.surface = {
+    packColor,
     createSurface,
     createHeadlessSurface
   };

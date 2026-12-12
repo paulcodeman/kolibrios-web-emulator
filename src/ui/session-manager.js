@@ -496,6 +496,38 @@
     }
   }
 
+  // Threads without a window need no browser graphics context. Keep any
+  // drawing done before the first window definition available for reads.
+  class PendingSurface {
+    constructor(width, height) {
+      this.resize(width, height);
+    }
+    resize(width, height) {
+      if (width === this.width && height === this.height) return;
+      this.width = width;
+      this.height = height;
+      this.pixels = null;
+      this.clearColor = null;
+    }
+    get buffer32() {
+      if (!this.pixels) {
+        this.pixels = new Uint32Array(this.width * this.height);
+        if (this.clearColor !== null) this.pixels.fill(this.clearColor);
+      }
+      return this.pixels;
+    }
+    clear(color) {
+      this.clearColor = KosEmu.gfx.surface.packColor(color);
+      if (this.pixels) this.pixels.fill(this.clearColor);
+    }
+    setPixel(x, y, color) {
+      if (x >= 0 && x < this.width && y >= 0 && y < this.height) {
+        this.buffer32[y * this.width + x] = KosEmu.gfx.surface.packColor(color);
+      }
+    }
+    present() {}
+  }
+
   class SessionProcess {
     constructor(manager, launch) {
       this.manager = manager;
@@ -552,6 +584,8 @@
       this.resizeMouseY = 0;
       this.pressedSystemButton = "";
       this.pressedSystemHot = false;
+      this.startupTick = 0;
+      this.closeRequested = false;
       this.chromeRenderQueued = false;
       this.lastChromeKey = "";
       this.lastChromeSkin = null;
@@ -615,10 +649,8 @@
       this.rootEl.appendChild(this.shellEl);
       this.manager.desktopEl.appendChild(this.rootEl);
       this.installDomListeners();
-      this.surface = createSurface(this.canvasEl, this.windowWidth, this.windowHeight, (msg) => this.log(msg));
-      this.chromeSurface = createOverlaySurface(this.chromeEl, this.windowWidth, this.windowHeight);
+      this.surface = new PendingSurface(this.windowWidth, this.windowHeight);
       this.attachEmulator();
-      this.manager.syncDesktopSize();
     }
 
     installDomListeners() {
@@ -640,9 +672,7 @@
     }
 
     attachEmulator() {
-      const emulator = new Emulator(this.surface, (msg) => this.log(msg), {
-        cpuBackend: this.manager.getCpuBackendMode()
-      });
+      const emulator = new Emulator(this.surface, (msg) => this.log(msg));
       this.emulator = emulator;
       emulator.autoFitWindow = true;
       emulator.threadSlot = this.slot >>> 0;
@@ -679,19 +709,21 @@
       emulator.onWindowResize = (width, height) => {
         const w = Math.max(1, width | 0);
         const h = Math.max(1, height | 0);
+        const resized = w !== this.windowWidth || h !== this.windowHeight;
         this.windowWidth = w;
         this.windowHeight = h;
         this.surface.resize(w, h);
-        this.chromeSurface.resize(w, h);
+        this.chromeSurface?.resize(w, h);
         this.rootEl.style.width = `${w}px`;
         this.shellEl.style.width = `${w}px`;
         this.canvasEl.style.width = `${w}px`;
         this.chromeEl.style.width = `${w}px`;
         this.applyVisibleHeight();
         this.scheduleChromeRender(true);
-        this.manager.syncDesktopSize();
+        if (resized && this.displayReady) this.manager.syncDesktopSize();
       };
       emulator.onWindowGeometry = (x, y) => {
+        if (emulator.windowDefined && this.surface instanceof PendingSurface) this.attachDisplay();
         this.requestedX = x | 0;
         this.requestedY = y | 0;
         if (!this.geometryKnown && !this.userMoved) {
@@ -700,8 +732,7 @@
         }
         this.geometryKnown = true;
         this.setWindowPosition((this.requestedX + this.userOffsetX) | 0, (this.requestedY + this.userOffsetY) | 0, false);
-        this.applyVisibleHeight();
-        this.scheduleChromeRender(true);
+        this.scheduleChromeRender();
       };
       emulator.onWindowShape = (shape) => {
         this.setWindowShape(shape);
@@ -713,8 +744,22 @@
           this.app.applySpeed(emulator, pct);
         }
       };
+      this.applyTraceConfig(this.manager.traceConfig);
+    }
+
+    attachDisplay() {
+      const pending = this.surface;
+      const w = pending.width, h = pending.height;
+      this.surface = createSurface(this.canvasEl, w, h, msg => this.log(msg));
+      this.emulator.surface = this.surface;
+      this.chromeSurface = createOverlaySurface(this.chromeEl, w, h);
+      if (pending.pixels || pending.clearColor !== null) {
+        this.surface.buffer32.set(pending.buffer32.subarray(0, this.surface.buffer32.length));
+        this.surface.damageAll();
+      }
       const originalPresent = this.surface.present.bind(this.surface);
       this.surface.present = () => {
+        if (this.minimized) return;
         originalPresent();
         if (!this.displayReady && this.emulator && this.emulator.windowDefined && this.geometryKnown) {
           this.revealWindow();
@@ -723,7 +768,6 @@
         }
         this.scheduleChromeRender();
       };
-      this.applyTraceConfig(this.manager.traceConfig);
     }
 
     applyTraceConfig(config) {
@@ -782,6 +826,13 @@
         return;
       }
       this.displayReady = true;
+      if (!this.emulator.hasPolledEvents) {
+        this.emulator.onStartupProgress = () => this.monitorStartup();
+      }
+      const active = this.manager.activeProcess;
+      if (this.threadLaunchSpec && !this.minimized && (!active?.displayReady || active.threadGroupId === this.threadGroupId)) {
+        this.manager.setActiveProcess(this, {focusShell:false});
+      }
       this.applyWindowVisibility();
       this.manager.syncDesktopSize();
       if (this.active && !this.minimized) {
@@ -1003,6 +1054,7 @@
     }
 
     scheduleChromeRender(force) {
+      if (!this.chromeSurface || !this.displayReady || this.minimized || this.removed) return;
       if (force) {
         this.lastChromeKey = "";
         this.lastChromeSkin = null;
@@ -1068,6 +1120,7 @@
         nextX = bounded.x | 0;
         nextY = bounded.y | 0;
       }
+      const changed = this.actualX !== nextX || this.actualY !== nextY;
       this.actualX = nextX | 0;
       this.actualY = nextY | 0;
       if (!userAction && !this.userMoved) {
@@ -1079,9 +1132,10 @@
         this.userOffsetX = this.actualX - (this.requestedX | 0);
         this.userOffsetY = this.actualY - (this.requestedY | 0);
       }
-      this.rootEl.style.left = `${this.actualX}px`;
-      this.rootEl.style.top = `${this.actualY}px`;
-      this.manager.syncDesktopSize();
+      if (!changed) return;
+      this.rootEl.style.left = this.actualX + "px";
+      this.rootEl.style.top = this.actualY + "px";
+      if (this.displayReady) this.manager.syncDesktopSize();
     }
 
     requestWindowResize(width, height) {
@@ -1222,6 +1276,7 @@
       }
       this.cancelCapture();
       this.minimized = next;
+      if (!next && this.chromeSurface) this.surface.present();
       this.pressedSystemButton = "";
       this.pressedSystemHot = false;
       this.applyWindowVisibility();
@@ -2093,6 +2148,31 @@
       event.preventDefault();
     }
 
+    // A guest may paint a blank window and spend a long time computing
+    // before its first event poll. Keep feedback outside the guest pixels.
+    monitorStartup() {
+      const emu = this.emulator;
+      if (!this.shellEl || !emu || this.removed) return;
+      if (this.stopped || emu.hasPolledEvents) {
+        emu.onStartupProgress = null;
+        delete this.shellEl.dataset.computing;
+        return;
+      }
+      const tick = Math.floor(emu.startupComputeMs / 250);
+      if (tick === this.startupTick) return;
+      this.startupTick = tick;
+      if (this.closeRequested && emu.running && emu.startupComputeMs >= 500 &&
+          emu.hasQueuedEvent(3) && emu.pendingButtonResult === (SYSTEM_BUTTON_CLOSE << 8)) {
+        this.stop("terminated");
+        return;
+      }
+      if (emu.startupComputeMs >= 500 && emu.running) {
+        this.shellEl.dataset.computing = "Computing... " + (emu.startupComputeMs / 1000).toFixed(1) + " s CPU";
+      } else {
+        delete this.shellEl.dataset.computing;
+      }
+    }
+
     performSystemButton(button) {
       if (button === "close") {
         if (this.stopped || !this.emulator || !this.emulator.running) {
@@ -2101,6 +2181,13 @@
         }
         if (typeof this.emulator.queueSystemButtonEvent === "function") {
           this.emulator.queueSystemButtonEvent(SYSTEM_BUTTON_CLOSE, 0x01);
+          // Always offer the close event first. Only cancel a busy startup
+          // after another half second of guest CPU without a system call.
+          if (!this.emulator.hasPolledEvents && !this.closeRequested) {
+            this.closeRequested = true;
+            this.emulator.startupComputeMs = 0;
+            this.monitorStartup();
+          }
         } else {
           this.stop("terminated");
         }
@@ -2181,6 +2268,7 @@
       }
       this.stopReason = String(reason || this.removeOnStopReason || "stopped");
       this.stopped = true;
+      this.monitorStartup();
       this.rootEl.classList.add("workspace-window-stopped");
       this.cancelCapture();
       this.scheduleChromeRender(true);
@@ -2280,6 +2368,7 @@
       this.cancelCapture();
       if (this.emulator) {
         const running = !!this.emulator.running;
+        this.emulator.onStartupProgress = null;
         this.emulator.onStopped = null;
         this.emulator.onWindowGeometry = null;
         this.emulator.onWindowResize = null;
@@ -2310,6 +2399,10 @@
     constructor(app, workspaceEl) {
       this.app = app;
       this.workspaceEl = workspaceEl;
+      this.viewportSize = null;
+      this.viewportObserver = typeof ResizeObserver === "function"
+        ? new ResizeObserver(() => this.handleViewportResize()) : null;
+      this.viewportObserver?.observe(workspaceEl);
       this.desktopEl = document.createElement("div");
       this.desktopEl.className = "workspace-desktop";
       this.workspaceEl.insertBefore(this.desktopEl, this.workspaceEl.firstChild);
@@ -2345,6 +2438,7 @@
       this.speakerDisabled = false;
       this.speakerAudioContext = null;
       this.speakerAudioOutput = null;
+      this.pcmAudioOutput = null;
       this.speakerPlayback = null;
       this.speakerPlaybackSerial = 0;
       this.speakerPlayCount = 0;
@@ -2362,14 +2456,11 @@
       this.screenWorkArea = null;
       this.activeProcess = null;
       this.traceConfig = typeof app.currentTraceConfig === "function" ? app.currentTraceConfig() : {};
-      this.cpuBackendMode = typeof app.currentCpuBackendConfig === "function"
-        ? app.currentCpuBackendConfig()
-        : "js";
       this.nextPid = 1;
       this.nextSlot = 1;
       this.nextCascadeIndex = 0;
       this.zCounter = 1;
-      this.namedMemoryBootstrapActive = false;
+      this.resourceLaunchAttempted = false;
       this.boundWorkspaceMouseMove = (event) => this.handleWorkspaceMouseMove(event);
       this.boundWindowResize = () => this.handleViewportResize();
       this.boundDesktopMouseDown = (event) => this.handleDesktopMouseDown(event);
@@ -2442,7 +2533,7 @@
       this.desktopTouchStartClientY = 0;
       this.sharedNamedMemoryStore = new Map();
       sessionShared.resetDebugBoardState(this.debugBoardState);
-      this.namedMemoryBootstrapActive = false;
+      this.resourceLaunchAttempted = false;
       this.desktopBackgroundWidth = 0;
       this.desktopBackgroundHeight = 0;
       this.desktopBackgroundMode = 1;
@@ -2936,6 +3027,64 @@
       return !!this.ensureSpeakerAudioOutput();
     }
 
+    playPcmBuffer(buffer) {
+      const audio = this.ensureSpeakerAudioOutput();
+      if (!audio) return null;
+      const { context } = audio;
+      const { bytes, channels, rate, frameSize, bytesPerSample } = buffer;
+      const frames = Math.floor(bytes.length / frameSize);
+      const first = Math.floor(buffer.position / frameSize);
+      if (first >= frames) return null;
+      try {
+        // The PC speaker has its own low gain for square waves.
+        if (!this.pcmAudioOutput) {
+          const output = context.createGain();
+          output.gain.value = 0.65;
+          output.connect(context.destination);
+          this.pcmAudioOutput = output;
+        }
+        if (!buffer.audioBuffer || buffer.audioBuffer.sampleRate !== rate) {
+          const decoded = context.createBuffer(channels, frames, rate);
+          const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          for (let channel = 0; channel < channels; channel++) {
+            const samples = decoded.getChannelData(channel);
+            let pos = channel * bytesPerSample;
+            for (let i = 0; i < frames; i++, pos += frameSize) {
+              samples[i] = bytesPerSample === 2 ?
+                data.getInt16(pos, true) / 32768 : (bytes[pos] - 128) / 128;
+            }
+          }
+          buffer.audioBuffer = decoded;
+        }
+        const source = context.createBufferSource();
+        source.buffer = buffer.audioBuffer;
+        source.connect(this.pcmAudioOutput);
+        const start = context.currentTime;
+        let ended = false;
+        source.onended = () => {
+          ended = true;
+          source.disconnect();
+        };
+        source.start(start, first / rate);
+        return {
+          position() {
+            const elapsed = Math.floor((context.currentTime - start) * rate);
+            return ended ? bytes.length : Math.min(frames, first + elapsed) * frameSize;
+          },
+          stop() {
+            if (ended) return;
+            ended = true;
+            source.onended = null;
+            source.stop();
+            source.disconnect();
+          }
+        };
+      } catch (err) {
+        this.app?.log?.(`PCM playback failed: ${err.message}`);
+        return null;
+      }
+    }
+
     finalizeSpeakerPlayback(playback) {
       if (!playback || this.speakerPlayback !== playback) {
         return false;
@@ -3278,6 +3427,10 @@
       };
     }
 
+    getDesktopBackgroundView() {
+      return this.desktopBackgroundData;
+    }
+
     getDesktopBackgroundBytes() {
       return this.desktopBackgroundData.slice();
     }
@@ -3353,6 +3506,7 @@
         return;
       }
       const surface = this.desktopSurface;
+      surface.damageAll?.();
       const width = surface.width | 0;
       const height = surface.height | 0;
       if ((this.desktopBackgroundWidth | 0) <= 0 || (this.desktopBackgroundHeight | 0) <= 0 || !this.desktopBackgroundData.length) {
@@ -3422,7 +3576,7 @@
     }
 
     redrawDesktopBackground(rect) {
-      const resized = this.ensureDesktopSurfaceSize();
+      const resized = this.ensureDesktopSurfaceSize(this.desktopWidth, this.desktopHeight);
       if (resized) {
         this.clampScreenWorkArea();
       }
@@ -3450,7 +3604,7 @@
       if (!(data instanceof Uint8Array) || !this.desktopSurface || !this.desktopSurface.buffer32) {
         return false;
       }
-      this.ensureDesktopSurfaceSize();
+      this.ensureDesktopSurfaceSize(this.desktopWidth, this.desktopHeight);
       const drawWidth = Math.max(0, width | 0);
       const drawHeight = Math.max(0, height | 0);
       const dstX = x | 0;
@@ -3462,6 +3616,12 @@
       const sw = surface.width | 0;
       const sh = surface.height | 0;
       const dstBuf = surface.buffer32;
+      const left = Math.max(0, dstX);
+      const top = Math.max(0, dstY);
+      const right = Math.min(sw, dstX + drawWidth);
+      const bottom = Math.min(sh, dstY + drawHeight);
+      if (right <= left || bottom <= top) return true;
+      surface.markDirty?.(left, top, right - left, bottom - top);
       const src32 = new Uint32Array(data.buffer, data.byteOffset, data.byteLength >>> 2);
 
       for (let py = 0; py < drawHeight; py += 1) {
@@ -3470,7 +3630,7 @@
         const srcOff = py * drawWidth;
         const dstOff = ty * sw + dstX;
         const rowEnd = Math.min(drawWidth, sw - dstX);
-        for (let px = 0; px < rowEnd; px += 1) {
+        for (let px = left - dstX; px < rowEnd; px += 1) {
           const p = src32[srcOff + px];
           if (!(p >>> 24)) continue;
           dstBuf[dstOff + px] = ((p & 0x000000ff) << 16) | (p & 0x0000ff00) | ((p & 0x00ff0000) >>> 16) | 0xff000000;
@@ -4160,25 +4320,13 @@
     }
 
     handleViewportResize() {
+      this.viewportSize = null;
       const workAreaChanged = this.clampScreenWorkArea();
-      const desktopResized = this.ensureDesktopSurfaceSize();
-      let changed = false;
-      for (let i = 0; i < this.processes.length; i += 1) {
-        const process = this.processes[i];
-        if (!process || process.removed) {
-          continue;
-        }
-        if (process.maximized) {
-          changed = !!process.syncMaximizedGeometry() || changed;
-        }
+      for (const process of this.processes) {
+        if (process && !process.removed && process.maximized) process.syncMaximizedGeometry();
       }
-      if (desktopResized || workAreaChanged) {
-        this.redrawDesktopBackground();
-        changed = true;
-      }
-      if (!changed) {
-        this.syncDesktopSize();
-      }
+      const resized = this.syncDesktopSize();
+      if (!resized && workAreaChanged) this.redrawDesktopBackground();
     }
 
     nextProcessCoordinates() {
@@ -4193,93 +4341,28 @@
       return name === "ICONS32" || name === "ICONS18" || name === "ICONS18W" || name === "CHECKBOX";
     }
 
-    isNamedMemoryAreaReady(name) {
-      const area = this.sharedNamedMemoryStore.get(String(name || "")) || null;
-      if (!area || !(area.data instanceof Uint8Array)) {
-        return false;
-      }
-      let minBytes = 64;
-      if (name === "ICONS32") {
-        minBytes = 32 * 32 * 4;
-      } else if (name === "ICONS18" || name === "ICONS18W") {
-        minBytes = 18 * 18 * 4;
-      }
-      if (area.data.length < minBytes) {
-        return false;
-      }
-      const limit = Math.min(area.data.length, Math.max(minBytes, 512));
-      const first = area.data[0] & 0xff;
-      for (let i = 1; i < limit; i += 1) {
-        if ((area.data[i] & 0xff) !== first) {
-          return true;
+    // Let the real resource producer run on the scheduler. Recursively
+    // pumping a second copy here can block an input event for seconds.
+    waitForSharedResource(key, guest) {
+      if (!this.isBootstrapNamedMemoryName(key)) return false;
+      const path = "/sys/@RESHARE";
+      let producer = this.processes.find(p => !p.removed && p.emulator?.running &&
+        p.processPath.toUpperCase() === path.toUpperCase());
+      if (producer) this.resourceLaunchAttempted = true;
+      if (!producer && !this.resourceLaunchAttempted && !this.sharedNamedMemoryStore.has(key)) {
+        this.resourceLaunchAttempted = true;
+        try {
+          producer = this.launchPath(path, {activate:false, allowShellRedirect:false});
+        } catch (error) {
+          this.app.log("Shared resources unavailable: " + error);
         }
       }
-      return false;
-    }
-
-    pumpProcessUntil(process, predicate, maxSlices) {
-      const target = process && process.emulator ? process : null;
-      const done = typeof predicate === "function" ? predicate : (() => false);
-      if (!target) {
-        return done();
-      }
-      for (let i = 0; i < Math.max(1, maxSlices | 0); i += 1) {
-        if (done()) {
-          return true;
-        }
-        if (!target.emulator.running) {
-          break;
-        }
-        if (target.emulator.timer) {
-          clearTimeout(target.emulator.timer);
-          target.emulator.timer = null;
-        }
-        target.emulator.immediatePending = false;
-        target.emulator.step();
-      }
-      return done();
-    }
-
-    ensureNamedMemoryArea(name) {
-      const key = String(name || "");
-      if (!key) {
-        return null;
-      }
-      const existing = this.sharedNamedMemoryStore.get(key) || null;
-      if (existing && this.isNamedMemoryAreaReady(key)) {
-        return existing;
-      }
-      if (!this.isBootstrapNamedMemoryName(key) || this.namedMemoryBootstrapActive) {
-        return existing;
-      }
-      const fileProvider = this.app && typeof this.app.getFileProvider === "function"
-        ? this.app.getFileProvider()
-        : null;
-      if (typeof fileProvider !== "function") {
-        return existing;
-      }
-      const bootstrapPath = "/sys/@RESHARE";
-      const bootstrapBytes = fileProvider(bootstrapPath);
-      if (!bootstrapBytes || !bootstrapBytes.byteLength) {
-        return existing;
-      }
-      this.namedMemoryBootstrapActive = true;
-      let bootstrapProcess = null;
-      try {
-        bootstrapProcess = this.launchPath(bootstrapPath, {
-          activate: false,
-          allowShellRedirect: false
-        });
-        this.pumpProcessUntil(bootstrapProcess, () => this.isNamedMemoryAreaReady(key), 256);
-      } catch (err) {
-        this.app.log(`Shared resource bootstrap failed for ${key}: ${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        this.namedMemoryBootstrapActive = false;
-        if (bootstrapProcess && !bootstrapProcess.removed) {
-          bootstrapProcess.stop("stopped");
-        }
-      }
-      return this.sharedNamedMemoryStore.get(key) || existing;
+      const owner = producer?.emulator;
+      if (!owner || guest === owner || !owner.running) return false;
+      const area = this.sharedNamedMemoryStore.get(key);
+      if (area && area.ownerPid !== owner.processId) return false;
+      if (owner.yieldMode === "wait" || owner.yieldMode === "sleep") return false;
+      return true;
     }
 
     registerProcess(process) {
@@ -4416,7 +4499,7 @@
         this.app.log(`CreateThread failed for pid ${parent.pid}: ${err instanceof Error ? err.message : String(err)}`);
         return { tid: 0xffffffff >>> 0 };
       }
-      this.setActiveProcess(process);
+      // A worker has no focusable window until its first presentation.
       return {
         tid: process.pid >>> 0,
         slot: process.slot >>> 0
@@ -4468,44 +4551,6 @@
       for (let i = 0; i < this.processes.length; i += 1) {
         this.processes[i].applyTraceConfig(this.traceConfig);
       }
-    }
-
-    getCpuBackendMode() {
-      this.cpuBackendMode = typeof Emulator.normalizeCpuBackendMode === "function"
-        ? Emulator.normalizeCpuBackendMode(this.cpuBackendMode)
-        : ((() => {
-          const normalized = String(this.cpuBackendMode || "").trim().toLowerCase();
-          if (normalized === "wasm") {
-            return "wasm";
-          }
-          if (normalized === "auto") {
-            return "auto";
-          }
-          return "js";
-        })());
-      return this.cpuBackendMode;
-    }
-
-    setCpuBackendMode(mode) {
-      const previous = this.getCpuBackendMode();
-      const next = typeof Emulator.normalizeCpuBackendMode === "function"
-        ? Emulator.normalizeCpuBackendMode(mode)
-        : ((() => {
-          const normalized = String(mode || "").trim().toLowerCase();
-          if (normalized === "wasm") {
-            return "wasm";
-          }
-          if (normalized === "auto") {
-            return "auto";
-          }
-          return "js";
-        })());
-      this.cpuBackendMode = next;
-      return {
-        mode: next,
-        changed: next !== previous,
-        hasRunningProcesses: this.hasProcesses()
-      };
     }
 
     refreshSkinThemes() {
@@ -4618,6 +4663,17 @@
       return process.pointInWindowShape(localX, localY);
     }
 
+    // Resolve z-order without copying and sorting the stack per pixel.
+    getWindowAtPixel(x, y) {
+      let top = null;
+      for (let i = 0; i < this.processes.length; i++) {
+        const process = this.processes[i];
+        if (this.processOwnsScreenPoint(process, x, y) &&
+            (!top || sessionShared.compareProcessZOrder(process, top) > 0)) top = process;
+      }
+      return top;
+    }
+
     getPixelOwnerAt(x, y) {
       const screenX = x | 0;
       const screenY = y | 0;
@@ -4625,14 +4681,8 @@
       if (screenX < 0 || screenY < 0 || screenX >= (viewport.width | 0) || screenY >= (viewport.height | 0)) {
         return 0;
       }
-      const stack = this.getVisibleWindowStack();
-      for (let i = 0; i < stack.length; i += 1) {
-        const process = stack[i];
-        if (this.processOwnsScreenPoint(process, screenX, screenY)) {
-          return process.slot >>> 0;
-        }
-      }
-      return 1;
+      const owner = this.getWindowAtPixel(screenX, screenY);
+      return owner ? owner.slot >>> 0 : 1;
     }
 
     getPixelColorAt(x, y) {
@@ -4642,12 +4692,8 @@
       if (screenX < 0 || screenY < 0 || screenX >= (viewport.width | 0) || screenY >= (viewport.height | 0)) {
         return 0;
       }
-      const stack = this.getVisibleWindowStack();
-      for (let i = 0; i < stack.length; i += 1) {
-        const process = stack[i];
-        if (!this.processOwnsScreenPoint(process, screenX, screenY)) {
-          continue;
-        }
+      const process = this.getWindowAtPixel(screenX, screenY);
+      if (process) {
         const localX = (screenX - (process.actualX | 0)) | 0;
         const localY = (screenY - (process.actualY | 0)) | 0;
         return readSurfacePixelColor(process.surface, localX | 0, localY | 0) & 0x00ffffff;
@@ -4668,7 +4714,8 @@
     }
 
     getViewportSize() {
-      return {
+      if (this.viewportSize) return this.viewportSize;
+      const size = {
         width: Math.max(
           1,
           (this.workspaceEl && ((this.workspaceEl.clientWidth | 0) || (this.workspaceEl.offsetWidth | 0))) || 1
@@ -4678,6 +4725,8 @@
           (this.workspaceEl && ((this.workspaceEl.clientHeight | 0) || (this.workspaceEl.offsetHeight | 0))) || 1
         ) | 0
       };
+      if (this.viewportObserver) this.viewportSize = size;
+      return size;
     }
 
     getReportedScreenSize() {
@@ -4997,13 +5046,14 @@
     }
 
     summaryText() {
-      const list = this.processes.filter((process) => !process.removed);
-      if (!list.length) {
-        return "Session idle";
+      let running = 0, crashed = 0;
+      for (const process of this.processes) {
+        if (process.removed) continue;
+        if (process.stopped) crashed++;
+        else running++;
       }
+      if (!running && !crashed) return "Session idle";
       const active = this.getActiveProcess();
-      const running = list.filter((process) => !process.stopped).length;
-      const crashed = list.filter((process) => process.stopped).length;
       let text = `${running} running`;
       if (crashed) {
         text += ` | ${crashed} stopped`;
@@ -5053,11 +5103,13 @@
         maxBottom = Math.max(maxBottom, (process.actualY + process.getVisibleHeight()) | 0);
       }
       const resized = this.ensureDesktopSurfaceSize(maxRight, maxBottom);
+      if (!resized && maxRight === this.desktopWidth && maxBottom === this.desktopHeight) return false;
+      this.desktopWidth = maxRight;
+      this.desktopHeight = maxBottom;
       this.desktopEl.style.width = `${Math.max(1, maxRight)}px`;
       this.desktopEl.style.height = `${Math.max(1, maxBottom)}px`;
-      if (resized) {
-        this.redrawDesktopBackground();
-      }
+      if (resized) this.redrawDesktopBackground();
+      return resized;
     }
 
     onProcessVisualStateChanged() {

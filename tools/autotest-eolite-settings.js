@@ -24,8 +24,10 @@ async function clickButtonById(harness, snapshot, id, settleMs) {
 
 async function main() {
   const rootDir = path.resolve(process.argv[2] || DEFAULT_ROOT);
-  const target = path.join(rootDir, "EOLITE");
+  const legacy = path.join(rootDir, "EOLITE");
+  const target = require("node:fs").existsSync(legacy) ? legacy : path.join(rootDir, "File Managers", "EOLITE");
   const harness = new HeadlessUiHarness({
+    rootDir,
     launchDelayMs: 220,
     defaultTimeoutMs: 5000,
     actionDelayMs: 40
@@ -35,7 +37,9 @@ async function main() {
     await harness.launch(target);
     await new Promise((resolve) => setTimeout(resolve, 4000));
 
-    await harness.clickScreen(100, 191, { settleMs: 1000 });
+    const settings = harness.captureSnapshot().texts.find(t => t.text === "F10");
+    if (!settings) throw Error("Missing EOLITE settings action.");
+    await harness.clickScreen(settings.screenX, settings.screenY + 4, { settleMs: 1000 });
     let snapshot = harness.captureSnapshot({ includeSurfaceHash: true, includeLogs: true });
     if ((snapshot.pid >>> 0) === 1) {
       throw new Error("EOLITE settings did not switch to the popup thread.");
@@ -47,7 +51,9 @@ async function main() {
       throw new Error("EOLITE settings popup hit an unhandled emulator path on open.");
     }
 
-    await harness.clickScreen(170, -86, { settleMs: 300 });
+    const field = snapshot.texts.find(t => t.text === "/sys");
+    if (!field) throw Error("Missing EOLITE settings path.");
+    await harness.clickScreen(field.screenX + field.width + 3, field.screenY + 4, { settleMs: 300 });
     await harness.pressDomKey({ code: "KeyA", key: "a", settleMs: 300 });
     snapshot = harness.captureSnapshot({ includeSurfaceHash: true, includeLogs: true });
     if (!snapshot.texts.some((item) => item.text && item.text.includes("sys") && item.text !== "/sys")) {

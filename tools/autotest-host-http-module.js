@@ -6,6 +6,7 @@ async function main() {
   const targetPath = process.argv[2] || defaultTargetPath;
   const timeoutMs = Number(process.argv[3] || 30000);
   const runtime = loadKosRuntime();
+  require("../src/libs/http.obj.js");
   const { Emulator } = runtime;
   const originalLoadRegisteredHostDll = Emulator.prototype.loadRegisteredHostDll;
   let httpRegisteredLoads = 0;

@@ -1,6 +1,7 @@
 const { loadKosRuntime } = require("./ui-harness");
 
 const { Emulator } = loadKosRuntime().emu;
+require("../src/libs/libini.obj.js");
 const { createHeadlessSurface } = loadKosRuntime().gfx.surface;
 const helpers = loadKosRuntime().emu.hostLibHelpers || {};
 

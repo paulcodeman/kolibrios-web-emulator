@@ -680,6 +680,16 @@
     return names;
   })();
 
+  // INFINITY.SYS static buffers (drivers/audio/infinity/main.inc).
+  const PCM_RATES = [48000,44100,32000,24000,22050,16000,12000,11025,8000];
+  function stopPcm(buffer) {
+    if (buffer.playback) {
+      buffer.position = buffer.playback.position();
+      buffer.playback.stop();
+      buffer.playback = null;
+    }
+  }
+
   function installEmulatorSyscalls(Emulator, shared) {
     if (!Emulator || !Emulator.prototype) {
       throw new Error("installEmulatorSyscalls requires an Emulator class.");
@@ -700,6 +710,7 @@
       handleSyscall() {
         const eax = this.readReg(REG.EAX) >>> 0;
         this.lastSyscall = eax;
+        if (!this.hasPolledEvents) this.startupComputeMs = 0;
         if (this.traceSyscalls) {
           const ebx = this.readReg(REG.EBX) >>> 0;
           const ecx = this.readReg(REG.ECX) >>> 0;
@@ -806,9 +817,8 @@
         const info = session && typeof session.getDesktopBackgroundInfo === "function"
           ? (session.getDesktopBackgroundInfo() || null)
           : null;
-        const bytes = session && typeof session.getDesktopBackgroundBytes === "function"
-          ? (session.getDesktopBackgroundBytes() || null)
-          : null;
+        // Synchronous readers can borrow the buffer. Writers take a private copy.
+        const bytes = session?.getDesktopBackgroundView?.() ?? session?.getDesktopBackgroundBytes?.() ?? null;
         return {
           width: info && info.width !== undefined ? (info.width >>> 0) : 0,
           height: info && info.height !== undefined ? (info.height >>> 0) : 0,
@@ -2211,11 +2221,7 @@
         const pos = this.applyWindowOffset(x, y);
         if (fillBackground) {
           const bg = edi & 0x00ffffff;
-          for (let dy = 0; dy < size.height; dy += 1) {
-            for (let dx = 0; dx < size.width; dx += 1) {
-              this.surface.setPixel(pos.x + dx, pos.y + dy, bg);
-            }
-          }
+          this.fillRect(pos.x, pos.y, size.width, size.height, bg);
         }
     
         drawKolibriText(this.surface, pos.x, pos.y, color, textInfo, scale);
@@ -2519,11 +2525,7 @@
         const pos = this.applyWindowOffset(x, y);
         if (fillBackground) {
           const bg = edi & 0x00ffffff;
-          for (let dy = 0; dy < size.height; dy += 1) {
-            for (let dx = 0; dx < size.width; dx += 1) {
-              this.surface.setPixel(pos.x + dx, pos.y + dy, bg);
-            }
-          }
+          this.fillRect(pos.x, pos.y, size.width, size.height, bg);
         }
     
         drawKolibriText(this.surface, pos.x, pos.y, color, textInfo, scale);
@@ -2682,7 +2684,7 @@
       },
 
       canBlitDirectToSurface(baseX, baseY, width, height) {
-        if (!this.surface || !this.surface.buffer32) {
+        if (!this.surface || (!this.surface.stageImage && !this.surface.buffer32)) {
           return false;
         }
         if (baseX < 0 || baseY < 0 || width <= 0 || height <= 0) {
@@ -2704,6 +2706,8 @@
         if (start >= mem.length || lastRowBase + rowSpan > mem.length) {
           return false;
         }
+        if (this.surface.stageImage?.(mem, start, width, height, baseX, baseY, stride, 24)) return true;
+        this.surface.markDirty?.(baseX, baseY, width, height);
         const dst = this.surface.buffer32;
         const dstStride = this.surface.width | 0;
         let srcRow = start;
@@ -2754,6 +2758,8 @@
             ) >>> 0;
           }
         }
+        if (this.surface.stageImage?.(mem, start, width, height, baseX, baseY, stride, usePalette ? 8 : 9, usePalette ? palette : null)) return true;
+        this.surface.markDirty?.(baseX, baseY, width, height);
         const dst = this.surface.buffer32;
         const dstStride = this.surface.width | 0;
         let srcRow = start;
@@ -2788,6 +2794,8 @@
         if (start >= mem.length || lastRowBase + rowSpan > mem.length) {
           return false;
         }
+        if (this.surface.stageImage?.(mem, start, width, height, baseX, baseY, stride, 32)) return true;
+        this.surface.markDirty?.(baseX, baseY, width, height);
         const dst = this.surface.buffer32;
         const dstStride = this.surface.width | 0;
         const view = this.cpu.view;
@@ -2880,6 +2888,7 @@
       },
 
       sysGetButton() {
+        this.hasPolledEvents = true;
         if (!this.hasPendingButtonEvent()) {
           if ((this.pendingButtonResult >>> 0) === 1) {
             this.removeQueuedEvent(3);
@@ -3213,11 +3222,7 @@
         this.autoFitContentRect(x, y, w, h);
     
         const pos = this.applyWindowOffset(x, y);
-        for (let dy = 0; dy < h; dy += 1) {
-          for (let dx = 0; dx < w; dx += 1) {
-            this.surface.setPixel(pos.x + dx, pos.y + dy, color);
-          }
-        }
+        this.fillRect(pos.x, pos.y, w, h, color);
         this.presentIfNeeded();
       },
 
@@ -3245,10 +3250,22 @@
         let sy = p0.y < p1.y ? 1 : -1;
         let err = dx + dy;
     
+        const surface = this.surface;
+        const dst = surface.buffer32;
+        const width = surface.width, height = surface.height;
+        const packed = 0xff000000 | (color & 255) << 16 | (color & 0xff00) | color >>> 16;
+        if (dst && surface.markDirty) {
+          const left = Math.max(0, Math.min(p0.x,p1.x));
+          const top = Math.max(0, Math.min(p0.y,p1.y));
+          const right = Math.min(width, Math.max(p0.x,p1.x)+1);
+          const bottom = Math.min(height, Math.max(p0.y,p1.y)+1);
+          if (right > left && bottom > top) surface.markDirty(left,top,right-left,bottom-top);
+        }
         let x = p0.x;
         let y = p0.y;
         while (true) {
-          this.surface.setPixel(x, y, color);
+          if (!dst) surface.setPixel(x,y,color);
+          else if ((x >>> 0) < width && (y >>> 0) < height) dst[y*width+x] = packed;
           if (x === p1.x && y === p1.y) {
             break;
           }
@@ -3501,7 +3518,7 @@
               this.writeReg(REG.EAX, 0);
               return;
             }
-            const bytes = session.getDesktopBackgroundBytes();
+            const bytes = session.getDesktopBackgroundView?.() ?? session.getDesktopBackgroundBytes();
             if (!(bytes instanceof Uint8Array)) {
               this.writeReg(REG.EAX, 0);
               return;
@@ -4851,6 +4868,7 @@
             if (this.loadedDrivers instanceof Map) {
               for (const [name, value] of this.loadedDrivers.entries()) {
                 if ((value >>> 0) === (handle >>> 0)) {
+                  if (name.toUpperCase()==="INFINITY") this.releasePcmBuffers();
                   this.loadedDrivers.delete(name);
                   removed = true;
                   break;
@@ -4953,12 +4971,18 @@
           return;
         }
         const bytes = typeof this.loadHostFile === "function" ? this.loadHostFile(path) : null;
-        if (!bytes || !bytes.length) {
+        // Standalone KEX launches have no mounted root. Resolve the audio
+        // service from the bundled system in that case only.
+        const bundled = !this.fileProvider && path.toUpperCase()==="/SYS/DRIVERS/INFINITY.SYS" &&
+          KosEmu.assets?.builtinKolibriRoot?.files?.some(f=>f.path.toUpperCase()==="/DRIVERS/INFINITY.SYS" && f.size);
+        if (!bytes?.length && !bundled) {
           this.writeReg(REG.EAX, 0);
           return;
         }
         if (this.hostSession && typeof this.hostSession.loadSystemDriver === "function") {
-          this.writeReg(REG.EAX, this.hostSession.loadSystemDriver(name) >>> 0);
+          const handle = this.hostSession.loadSystemDriver(name) >>> 0;
+          if (handle) this.loadedDrivers.set(name,handle);
+          this.writeReg(REG.EAX, handle);
           return;
         }
         if (this.loadedDrivers instanceof Map && this.loadedDrivers.has(name)) {
@@ -4978,7 +5002,115 @@
       },
 
       sysControlDriver() {
-        this.writeReg(REG.EAX, 0xffffffff >>> 0);
+        const ptr = this.readReg(REG.ECX) >>> 0;
+        let result = -1;
+        if (ptr && ptr+24<=this.cpu.mem.length) {
+          const handle = this.readMem32(ptr);
+          for (const [name,id] of this.loadedDrivers) {
+            if (id!==handle || name.toUpperCase()!=="INFINITY") continue;
+            result = this.controlPcmBuffer(ptr);
+            if (this.traceSyscalls) this.log(`INFINITY ${this.readMem32(ptr+4)} -> ${result}`);
+            break;
+          }
+        }
+        this.writeReg(REG.EAX, result>>>0);
+      },
+
+      releasePcmBuffers() {
+        for (const buffer of this.pcmBuffers.values()) stopPcm(buffer);
+        this.pcmBuffers.clear();
+        this.nextPcmHandle = 1;
+      },
+
+      controlPcmBuffer(ptr) {
+        const mem = this.cpu.mem;
+        const code = this.readMem32(ptr+4);
+        const input = this.readMem32(ptr+8), inputSize = this.readMem32(ptr+12);
+        const output = this.readMem32(ptr+16), outputSize = this.readMem32(ptr+20);
+        // INFINITY receives a pointer to a list of output addresses.
+        const dst = output && outputSize>=4 && output+4<=mem.length ? this.readMem32(output) : 0;
+        const writable = dst && dst+4<=mem.length;
+        if (code===0) {
+          if (!writable || outputSize!==4) return -1;
+          this.writeMem32(dst,0x01000101);
+          return 0;
+        }
+        const needed = code===8 ? 16 : [1,5,6,10].includes(code) ? 8 : 4;
+        if (!input || inputSize<needed || input+needed>mem.length) return -1;
+        const id = this.readMem32(input);
+        const arg = needed>=8 ? this.readMem32(input+4) : 0;
+        if (code===1) {
+          const format = id&65535;
+          if (!writable || (id>>>16)!==0x2000 || format<1 || format>36 || !arg) return -1;
+          const channels = format&1 ? 2 : 1;
+          const bytesPerSample = format<=18 ? 2 : 1;
+          const rate = PCM_RATES[((format-1)%18)>>1];
+          const frameSize = channels*bytesPerSample;
+          let total=arg;
+          for (const buffer of this.pcmBuffers.values()) total+=buffer.bytes.length;
+          if (arg<frameSize || total>mem.length || this.pcmBuffers.size>=256) return -1;
+          const handle = this.nextPcmHandle++;
+          const bytes = new Uint8Array(arg);
+          if (bytesPerSample===1) bytes.fill(128);
+          this.pcmBuffers.set(handle,{format,rate,channels,bytesPerSample,frameSize,bytes,
+            position:0,playback:null,audioBuffer:null});
+          this.writeMem32(dst,handle);
+          return 0;
+        }
+        const buffer = this.pcmBuffers.get(id);
+        if (!buffer) return -1;
+        const size = buffer.bytes.length;
+        switch (code) {
+          case 2:
+            stopPcm(buffer);
+            this.pcmBuffers.delete(id);
+            return 0;
+          case 4:
+          case 7:
+          case 16:
+            if (!writable) return -1;
+            this.writeMem32(dst,code===4 ? buffer.format : code===16 ? size :
+              (buffer.playback ? buffer.playback.position() : buffer.position));
+            return 0;
+          case 5:
+            stopPcm(buffer);
+            buffer.position = 0;
+            if (arg&1) {
+              buffer.bytes.fill(buffer.bytesPerSample===1 ? 128 : 0);
+              buffer.audioBuffer = null;
+            }
+            return 0;
+          case 6:
+            if (arg>=size) return -1;
+            stopPcm(buffer);
+            buffer.position = arg;
+            return 0;
+          case 8: {
+            // Guest allocations may be released immediately after SETBUFF.
+            const offset = this.readMem32(input+8);
+            if (offset>=size) return -1;
+            const length = Math.min(this.readMem32(input+12),size-offset);
+            if (!arg || arg+length>mem.length) return -1;
+            buffer.bytes.set(mem.subarray(arg,arg+length),offset);
+            buffer.audioBuffer = null;
+            return 0;
+          }
+          case 10: {
+            if (!this.hostSession?.playPcmBuffer) return -1;
+            stopPcm(buffer);
+            if (buffer.position>=size) buffer.position=0;
+            buffer.playback = this.hostSession.playPcmBuffer(buffer);
+            if (!buffer.playback) return -1;
+            if (arg&0x80000000) {
+              this.requestYield(Math.ceil((size-buffer.position)*1000/(buffer.rate*buffer.frameSize)),"sleep");
+            }
+            return 0;
+          }
+          case 11:
+            stopPcm(buffer);
+            return 0;
+          default: return -1;
+        }
       },
 
       sysNamedMemoryOpen() {
@@ -4994,6 +5126,15 @@
           return;
         }
 
+        if (action === 0 && this.hostSession?.waitForSharedResource?.(key, this)) {
+          if (!this.resourceWaitDeadline) this.resourceWaitDeadline = Date.now() + 10000;
+          if (Date.now() < this.resourceWaitDeadline) {
+            this.repeatCurrentInstruction = true;
+            this.requestYield(12, "resource");
+            return;
+          }
+        }
+        this.resourceWaitDeadline = 0;
         let area = this.getNamedMemoryArea(key);
         if (!area) {
           if (action === 0x00 && typeof this.ensureHostNamedMemoryArea === "function") {
@@ -5551,21 +5692,13 @@
             return;
           }
           const out = new Uint8Array(rectWidth * rectHeight * 3);
-          for (let py = 0; py < rectHeight; py += 1) {
-            const srcY = y + py;
-            if (srcY < 0 || srcY >= height) {
-              continue;
-            }
-            for (let px = 0; px < rectWidth; px += 1) {
-              const srcX = x + px;
-              if (srcX < 0 || srcX >= width) {
-                continue;
-              }
-              const srcOffset = ((srcY * width + srcX) * 3) >>> 0;
-              const dstOffset = ((py * rectWidth + px) * 3) >>> 0;
-              out[dstOffset] = bytes[srcOffset];
-              out[dstOffset + 1] = bytes[srcOffset + 1];
-              out[dstOffset + 2] = bytes[srcOffset + 2];
+          const left = Math.max(0, x);
+          const right = Math.min(width, x + rectWidth);
+          if (right > left) {
+            for (let sy = Math.max(0, y); sy < Math.min(height, y + rectHeight); sy++) {
+              const offset = (sy * width + left) * 3;
+              out.set(bytes.subarray(offset, offset + (right - left) * 3),
+                ((sy - y) * rectWidth + left - x) * 3);
             }
           }
           this.writeMemBlock(dstPtr, out);
@@ -6539,6 +6672,10 @@
       queueEvent(eventId) {
         if (eventId) {
           this.queuedEventBits |= 1 << (eventId - 1);
+          if (this.isBrowserMainThread && this.yieldMode === "wait" &&
+              this.isEventAllowed(eventId) && !this.immediatePending) {
+            this.wakeExecution();
+          }
         }
       },
 
@@ -6552,6 +6689,7 @@
       },
 
       getNextQueuedEventId() {
+        if (!this.queuedEventBits) return 0;
         const preferred = [9, 8, 7, 6, 5, 3, 2, 1];
         for (let i = 0; i < preferred.length; i += 1) {
           const eventId = preferred[i];
@@ -6584,6 +6722,7 @@
       },
 
       dequeueEvent() {
+        this.hasPolledEvents = true;
         const eventId = this.getNextQueuedEventId();
         if (!eventId) {
           return 0;

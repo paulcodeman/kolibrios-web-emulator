@@ -550,37 +550,6 @@ body.storage-page .workspace-window-chrome {
   accent-color: var(--accent);
 }
 
-.cpu-backend-control {
-  cursor: default;
-}
-
-.cpu-backend-control select,
-.launcher-select select {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  min-width: 88px;
-  padding: 0;
-  cursor: pointer;
-  outline: none;
-}
-
-.cpu-backend-control select {
-  color: var(--ink);
-}
-
-.launcher-select {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.launcher-select select {
-  color: #f3f3f3;
-}
-
 .fs-root-status {
   font-family: var(--mono);
   font-size: 12px;
@@ -872,6 +841,21 @@ body.launcher-page .launcher-workspace::before {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+
+.workspace-window-shell[data-computing]::after {
+  content: attr(data-computing);
+  position: absolute;
+  top: 38px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #eee;
+  background: #222e;
+  font: 12px/1.5 monospace;
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 3px;
+  pointer-events: none;
 }
 
 .workspace-window-canvas {

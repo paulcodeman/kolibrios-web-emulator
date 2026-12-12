@@ -428,11 +428,6 @@
       this.currentFileBuffer = null;
       this.currentFileName = "";
       this.execPaused = false;
-      this.cpuBackendStorageKey = "kosemu.cpuBackendMode";
-      this.cpuBackendMode = this.resolveInitialCpuBackendMode();
-      if (this.cpuBackendSelect) {
-        this.cpuBackendSelect.value = this.cpuBackendMode;
-      }
       this.workspaceDragDepth = 0;
       this.browserFsRoot = null;
       this.fsRootBusy = false;
@@ -464,7 +459,10 @@
         this.fileInput.addEventListener("change", () => this.handleFile());
       }
       if (this.runBtn) {
-        this.runBtn.addEventListener("click", () => this.handleRun());
+        this.runBtn.addEventListener("click", () => {
+          this.sessionManager?.primeSpeakerAudio();
+          this.handleRun();
+        });
       }
       if (this.stopBtn) {
         this.stopBtn.addEventListener("click", () => this.handleStop());
@@ -509,9 +507,6 @@
         this.speedSlider.addEventListener("input", () => this.setSpeed());
         this.setSpeed();
       }
-      if (this.cpuBackendSelect) {
-        this.cpuBackendSelect.addEventListener("change", () => this.applyCpuBackendConfig());
-      }
       this.installWorkspaceDropHandlers();
       this.installLauncherOverlayControls();
       document.addEventListener("fullscreenchange", this.boundFullscreenChange);
@@ -536,8 +531,6 @@
         this.logEl.textContent = "Ready.";
       }
       this.updateFsRootStatus();
-      this.updateCpuBackendControl();
-      this.applyCpuBackendConfig({ silent: true });
       this.updateFullscreenButton();
       this.updateSessionState();
       this.setStatus("Idle");
@@ -547,9 +540,14 @@
     }
 
     startRegisterUpdateLoop() {
-      const tick = () => {
-        this.updateRegisters();
-        this.updateSessionState();
+      // Process events update the desktop. Only the debugger needs polling.
+      if (!this.regsEl) return;
+      let next = 0;
+      const tick = now => {
+        if (now >= next) {
+          this.updateRegisters();
+          next = now + 100;
+        }
         this.regsRaf = requestAnimationFrame(tick);
       };
       this.regsRaf = requestAnimationFrame(tick);
@@ -565,7 +563,6 @@
       this.fullscreenBtn = document.getElementById("fullscreenBtn");
       this.restoreDefaultsBtn = document.getElementById("restoreDefaultsBtn");
       this.mountFolderBtn = document.getElementById("mountFolderBtn");
-      this.cpuBackendSelect = document.getElementById("cpuBackendSelect");
       this.traceSyscallsInput = document.getElementById("traceSyscalls");
       this.traceOpcodesInput = document.getElementById("traceOpcodes");
       this.traceImagesInput = document.getElementById("traceImages");
@@ -1246,7 +1243,7 @@
     }
 
     setStatus(message) {
-      if (this.statusEl) {
+      if (this.statusEl && this.statusEl.textContent !== message) {
         this.statusEl.textContent = message;
       }
     }
@@ -1269,104 +1266,6 @@
         traceImages: !!(this.traceImagesInput && this.traceImagesInput.checked),
         traceOpcodes: !!(this.traceOpcodesInput && this.traceOpcodesInput.checked)
       };
-    }
-
-    normalizeCpuBackendMode(mode) {
-      const EmulatorClass = KosEmu.emu && KosEmu.emu.Emulator ? KosEmu.emu.Emulator : null;
-      if (EmulatorClass && typeof EmulatorClass.normalizeCpuBackendMode === "function") {
-        return EmulatorClass.normalizeCpuBackendMode(mode);
-      }
-      const normalized = String(mode || "").trim().toLowerCase();
-      if (normalized === "wasm") {
-        return "wasm";
-      }
-      if (normalized === "auto") {
-        return "auto";
-      }
-      return "js";
-    }
-
-    resolveInitialCpuBackendMode() {
-      const persisted = this.loadPersistedCpuBackendMode();
-      if (persisted) {
-        return persisted;
-      }
-      return this.normalizeCpuBackendMode(this.pageConfig && this.pageConfig.cpuBackend);
-    }
-
-    loadPersistedCpuBackendMode() {
-      try {
-        const raw = globalThis.localStorage?.getItem(this.cpuBackendStorageKey || "kosemu.cpuBackendMode");
-        if (!raw) {
-          return "";
-        }
-        return this.normalizeCpuBackendMode(raw);
-      } catch (_err) {
-        return "";
-      }
-    }
-
-    persistCpuBackendMode(mode) {
-      try {
-        globalThis.localStorage?.setItem(this.cpuBackendStorageKey || "kosemu.cpuBackendMode", this.normalizeCpuBackendMode(mode));
-      } catch (_err) {
-        // Ignore storage failures; runtime selection still applies for this session.
-      }
-    }
-
-    getCpuBackendAvailability() {
-      const EmulatorClass = KosEmu.emu && KosEmu.emu.Emulator ? KosEmu.emu.Emulator : null;
-      if (EmulatorClass && typeof EmulatorClass.getCpuBackendAvailability === "function") {
-        return EmulatorClass.getCpuBackendAvailability();
-      }
-      return { js: true, wasm: false };
-    }
-
-    currentCpuBackendConfig() {
-      const raw = this.cpuBackendSelect ? this.cpuBackendSelect.value : this.cpuBackendMode;
-      const next = this.normalizeCpuBackendMode(raw);
-      this.cpuBackendMode = next;
-      return next;
-    }
-
-    updateCpuBackendControl() {
-      if (!this.cpuBackendSelect) {
-        return;
-      }
-      const mode = this.currentCpuBackendConfig();
-      if (this.cpuBackendSelect.value !== mode) {
-        this.cpuBackendSelect.value = mode;
-      }
-      const availability = this.getCpuBackendAvailability();
-      const wasmOption = this.cpuBackendSelect.querySelector('option[value="wasm"]');
-      if (wasmOption) {
-        wasmOption.textContent = availability.wasm ? "WASM CPU" : "WASM CPU (not built)";
-      }
-      this.cpuBackendSelect.title = availability.wasm
-        ? "Select the CPU backend for new launches."
-        : "WASM CPU backend is not available in this build yet.";
-    }
-
-    applyCpuBackendConfig(options) {
-      const opts = options || {};
-      const nextMode = this.currentCpuBackendConfig();
-      if (this.sessionManager && typeof this.sessionManager.setCpuBackendMode === "function") {
-        this.sessionManager.setCpuBackendMode(nextMode);
-      }
-      this.cpuBackendMode = nextMode;
-      this.persistCpuBackendMode(nextMode);
-      this.updateCpuBackendControl();
-      if (!opts.silent) {
-        const availability = this.getCpuBackendAvailability();
-        this.log(`CPU backend set to ${nextMode}.`);
-        if (nextMode === "wasm" && !availability.wasm) {
-          this.log("WASM CPU backend is not available in this build. New launches in WASM mode will fail until a WASM core is connected.");
-        }
-        if (this.sessionManager && typeof this.sessionManager.hasProcesses === "function" && this.sessionManager.hasProcesses()) {
-          this.log("Running processes keep their current CPU backend; the new mode applies to future launches.");
-        }
-      }
-      return this.cpuBackendMode;
     }
 
     applyTraceConfig() {
@@ -1849,14 +1748,15 @@
         return;
       }
       const summary = this.sessionManager.summaryText();
-      if (this.sessionInfoEl) {
+      if (this.sessionInfoEl && this.sessionInfoEl.textContent !== summary) {
         this.sessionInfoEl.textContent = summary;
       }
-      if (this.workspaceEmptyEl) {
-        this.workspaceEmptyEl.hidden = this.sessionManager.hasProcesses();
+      const hasProcesses = this.sessionManager.hasProcesses();
+      if (this.workspaceEmptyEl && this.workspaceEmptyEl.hidden !== hasProcesses) {
+        this.workspaceEmptyEl.hidden = hasProcesses;
       }
-      if (this.stopBtn) {
-        this.stopBtn.disabled = !this.sessionManager.hasProcesses();
+      if (this.stopBtn && this.stopBtn.disabled === hasProcesses) {
+        this.stopBtn.disabled = !hasProcesses;
       }
       const active = this.sessionManager.getActiveProcess();
       if (active) {
