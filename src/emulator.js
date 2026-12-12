@@ -569,7 +569,13 @@ function x87Fprem1Js(st0, st1) {
     return NaN;
   }
   const quotient = a / b;
-  const q = roundTiesToEven(quotient);
+  const lower = Math.floor(quotient);
+  const fraction = quotient - lower;
+  // Only an exact half is a tie. The general helper's relative tolerance
+  // would also classify ordinary quotients near (or far above) a half.
+  const q = fraction === 0.5
+    ? (lower % 2 === 0 ? lower : lower + 1)
+    : Math.round(quotient);
   return a - b * q;
 }
 

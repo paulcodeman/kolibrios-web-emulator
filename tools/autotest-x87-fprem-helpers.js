@@ -47,6 +47,10 @@ try {
       ["FPREM1", 0xf5, -1, 2, 11, 4],
       ["FPREM1 tie at 2.5", 0xf5, 2, 2, 10, 4],
       ["FPREM1 tie at -3.5", 0xf5, 2, 2, -14, 4],
+      ["FPREM1 large non-tie", 0xf5, -1, 2, 1000000003, 4],
+      ["FPREM1 negative large non-tie", 0xf5, 1, 2, -1000000003, 4],
+      ["FPREM1 just above 2.5", 0xf5, -2 + 2 ** -49, 2, 10 + 2 ** -49, 4],
+      ["FPREM1 just above -3.5", 0xf5, -2 + 2 ** -49, 2, -14 + 2 ** -49, 4],
       ["FYL2XP1", 0xf9, 8 * Math.log2(1.25), 1, 0.25, 8]
     ]) {
       try {
