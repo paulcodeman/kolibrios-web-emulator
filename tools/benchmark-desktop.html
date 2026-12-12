@@ -1,0 +1,98 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>KolibriOS desktop performance check</title>
+<style>
+  body { background:#121922; color:#def; font:15px monospace }
+  iframe { width:1024px; height:768px; border:0 }
+  pre { white-space:pre-wrap }
+</style>
+<pre id="report">KolibriOS desktop / 1024 x 768
+</pre>
+<iframe title="Desktop"></iframe>
+<script>
+const frame = document.querySelector("iframe");
+const output = document.querySelector("pre");
+const log = message => output.textContent += message + "\n";
+const now = () => performance.now();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function waitFor(test) {
+  const end = now() + 30000;
+  while (!test()) {
+    if (now() > end) throw Error("Timeout " + test);
+    await sleep(10);
+  }
+}
+async function run() {
+  const start = now();
+  frame.src = "../launcher.html";
+  const win = frame.contentWindow;
+  await waitFor(() => win.__app?.sessionManager);
+  const app = win.__app, session = app.sessionManager;
+  await waitFor(() => session.processes.some(p => p.displayReady && /@taskbar$/i.test(p.displayPath)));
+  log("Taskbar ready " + Math.round(now() - start) + " ms");
+  await sleep(1000);
+  for (const name of ["CALCPLUS", "TINYPAD", "SHELL"]) {
+    const t = now();
+    const proc = session.launchPath("/sys/" + name, {activate:true});
+    const visible = () => session.processes.some(p => p.threadGroupId === proc.threadGroupId && p.displayReady);
+    await waitFor(() => visible() || proc.removed);
+    if (!visible()) throw Error(name + " failed");
+    log(name + " ready " + Math.round(now()-t) + " ms");
+  }
+  await waitFor(() => session.desktopBackgroundData.length &&
+    session.processes.filter(p => /^@icon$/i.test(p.name)).length >= 2 &&
+    session.processes.some(p => /^@reshare$/i.test(p.name) && ["sleep","wait"].includes(p.emulator.yieldMode)));
+  log("Wallpaper, shared resources and icon thread ready " + Math.round(now() - start) + " ms");
+  const guest = new Set();
+  for (const {emulator:e, name} of session.processes) {
+    if (e.loadedHostLibraries.size) throw Error("Host library in " + name);
+    for (const [path, dll] of e.loadedDllLibraries) {
+      if (dll.hostOverrideSet?.size) throw Error("Host override in " + path);
+      guest.add(path);
+    }
+  }
+  if (!guest.size) throw Error("No guest libraries loaded");
+  log("Guest libraries " + [...guest].sort().join(" "));
+  log("CPU " + (session.processes[0].emulator.cpuWasmHelperBackend ? "JS + WASM" : "JS") +
+    " / WASM loop iterations in running processes " +
+    session.processes.reduce((sum,p) => sum + p.emulator.wasmLoopIterations, 0));
+  await sleep(800);
+  const stats = [], restore = [];
+  for (const proc of session.processes) {
+    const e = proc.emulator;
+    const record = {name:proc.name,steps:0,ms:0,presents:0,mode:""};
+    stats.push(record);
+    const surface = proc.surface;
+    const step = e.step, present = surface.present;
+    restore.push(() => { e.step = step; surface.present = present; });
+    e.step = function() {
+      const t = now();
+      step.call(this);
+      record.ms += now()-t;
+      record.steps++;
+      record.mode = this.yieldMode;
+    };
+    proc.surface.present = function() { record.presents++; return present.call(this); };
+  }
+  let changes = 0;
+  const observer = new MutationObserver(list => changes += list.length);
+  for (const id of ["status","sessionInfo","stopBtn","workspaceEmpty"]) {
+    if (win.document.getElementById(id)) observer.observe(win.document.getElementById(id), {childList:true,attributes:true});
+  }
+  const idleStart = now();
+  await sleep(1500);
+  observer.disconnect();
+  for (const undo of restore) undo();
+  log("Idle " + Math.round(now()-idleStart) + " ms / UI mutations " + changes +
+    " / CPU steps " + stats.reduce((n,r) => n+r.steps,0));
+  for (const r of stats) log([r.name,r.steps,r.ms.toFixed(1)+"ms",r.presents+" presents",r.mode].join(" "));
+  const t = now();
+  let sum = 0;
+  for (let y=0;y<512;y+=2) for (let x=0;x<1024;x+=4) {
+    sum = (sum + session.getPixelOwnerAt(x,y) + session.getPixelColorAt(x,y)) >>> 0;
+  }
+  log("65536 owner + color samples " + (now()-t).toFixed(1) + " ms / sum " + sum);
+  log("Complete");
+}
+run().catch(error => log(String(error)));
+</script>

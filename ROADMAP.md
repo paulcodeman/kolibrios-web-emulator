@@ -20,11 +20,12 @@ Goal: Run KolibriOS 32-bit .kex apps in the browser using a JS x86 interpreter a
 - Keep the core WASM-friendly (TypedArrays for state, numeric-only ops, clear core/IO boundary).
 - Split execution/runtime, core-access, host/runtime, and syscall layers out of the shell before any WASM port.
 - Keep CPU decode/execute in a single `core-*` source of truth; `emulator.js` should stay a shell/orchestration layer only.
-- Keep a selectable JS reference backend for debugging even after a future WASM CPU backend lands.
+- Start browser sessions on the JS interpreter with automatic WebAssembly acceleration and JS fallback. Keep explicit backend selection for tests.
 - Key optimisation milestone: replaced the 170+-branch if-else opcode dispatch in `executeBasicInstruction` with a `switch (opcode)` jump table (JIT-compilable by V8), delivering ~2-5× speedup for decode-heavy workloads.
 - Track cached code at exact byte masks inside 64-byte chunks so nearby data writes do not churn decode/basic-block caches; keep direct TypedArray blits for 8/24/32-bpp hot paths.
-- Initial `wasm` backend can start as a helper-core slice (flags/shift/rotate hot paths) while full decode/execute still stays in JS; expand opcode coverage incrementally behind the same backend switch.
-- Keep handwritten host DLLs, guest-library overrides, and shared host-lib runtime helpers in `src/emulator/host-libs/*`; `emulator-host.js` should stay generic loader/bridge code only.
+- Profile basic blocks and loop back edges across all guest programs. Share compiled WebAssembly modules within a page and bind instances to each process. Compare CPU state and guest library output against JS.
+- WebGL2 and Canvas 2D upload the bounding rectangle of framebuffer changes. Direct buffer writers must mark changed regions before presenting.
+- Use guest COFF libraries in normal sessions. Limit legacy JS adapters in `src/libs/` to explicit adapter tests.
 - Map memory regions: code, data, bss, stack, heap, shared buffers.
 - Hook int 0x40 and dispatch to JS syscall handlers.
 - Add a harness for tracing registers, syscalls, and timing.
@@ -72,4 +73,20 @@ Goal: Run KolibriOS 32-bit .kex apps in the browser using a JS x86 interpreter a
 - Finish the practical x87 subset needed by FASM, libc/newlib-style code, and common math-heavy Kolibri apps.
 - Finish the practical MMX/SSE/SSE2 subset used by Kolibri binaries and SDK outputs; keep AVX, x64, and ring0 paths out of scope.
 - Turn the corpus into a compatibility gate: app starts, first frame appears, scripted input works, and no unknown opcode/unhandled trap remains in the tested path.
-- Keep syscall, FS, UI, timers, network, and host DLL behavior in JS; only the numeric CPU/memory core should be a future WASM port target.
+- Keep syscall, FS, UI, timer and network bridges in JS. Accelerate guest CPU and memory operations with WebAssembly.
+
+## Sound
+- Syscalls 68.16/17 support INFINITY static mono and stereo PCM (8/16 bit) through Web Audio. Run `node tools/autotest-infinity.js` for upload, playback and cleanup checks. Streaming and ring buffers remain open.
+
+## DEMOS regression coverage
+- Check complete RAY, VIEW3DS, FREE3D04 and TinyGL GEARS frames with `node tools/autotest-3d-frames.js`. Add `--js` to verify the interpreter independently. Nested loops can use WASM SIMD, x87 stack locals and guarded direct calls when multiple WASM memories are available.
+- Compare JS and automatic execution of all seven /3D programs at fixed instruction budgets with `node tools/autotest-demos.js --3d`. Check SSE2 packing and conversion with `node tools/autotest-sse2-3d.js`. Inspect the actual scenes with `tools/benchmark-demos.html?3d`.
+- Guard register-stride stores and loops starting with a CALL. Compare memory, registers and flags with JS in `node tools/autotest-wasm-loops.js`.
+- Compare JS and automatic execution of all bundled demos with `node tools/autotest-demos.js`. Fixed time and instruction budgets cover CPU checkpoints, guest RAM and the final framebuffer.
+- Compile nested scalar SSE loops and direct leaf calls with a private WASM write journal when multiple memories are available. Run `node tools/autotest-buddhabrot.js` to check the first million samples against x86, the completed image and normal exit.
+- Run `tools/benchmark-demos.html` for desktop launch, mouse motion and WebGL2 pixel comparisons. A successful launch does not imply a long computation has finished.
+- Reuse guarded WASM loops for byte and word arithmetic, nested branches and scalar SSE. Batch x87 register operations in the interpreter.
+- Preflight fixed-stride reads and writes for direct WASM stores. Compile balanced x87 expressions, register-only counted loops and invariant trigonometry. Verify TUBE frames and signed inter-frame shifts against an independent x86 reference with `node tools/autotest-tube.js`.
+- Upload indexed, grayscale and BGR(A) images directly when possible. Keep CPU pixel reads and mixed drawing consistent with the guest snapshot.
+- Check 16-bit ADC/SBB and the PONG3 ball trajectory after scoring with `node tools/autotest-pong3.js`. Run `tools/benchmark-demos.html?game=PONG3&frames=400` for a desktop check.
+- Batch nested integer loops at outer iteration boundaries and combine byte additions with carry. Check UNVWATER against five x86 reference frames with `node tools/autotest-unvwater.js`.

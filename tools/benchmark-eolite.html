@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Eolite guest performance check</title>
+<style>
+  body { background:#121922; color:#def; font:15px monospace }
+  iframe { width:1024px; height:768px; border:0 }
+  pre { white-space:pre-wrap }
+</style>
+<pre>Eolite / 1024 x 768
+</pre>
+<iframe title="Desktop"></iframe>
+<script>
+const frame = document.querySelector("iframe");
+const log = message => document.querySelector("pre").textContent += message + "\n";
+const now = () => performance.now();
+async function waitFor(test) {
+  const end = now() + 45000;
+  while (!test()) {
+    if (now() > end) throw Error("Timeout " + test);
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+function checksum(pixels) {
+  let hash = 2166136261;
+  for (const pixel of pixels) hash = Math.imul(hash ^ pixel,16777619);
+  return (hash >>> 0).toString(16);
+}
+async function measure(win, session, blockWasm, repeat = false) {
+  const runtime = win.KosEmu.emu;
+  const factory = runtime.createWasmCpuBackend;
+  const start = now();
+  let proc;
+  try {
+    if (blockWasm) runtime.createWasmCpuBackend = () => { throw Error("JS comparison"); };
+    proc = session.launchPath("/sys/File Managers/EOLITE", {activate:true});
+  } finally {
+    runtime.createWasmCpuBackend = factory;
+  }
+  const e = proc.emulator;
+  const step = e.step;
+  let busy = 0, steps = 0;
+  e.step = function() {
+    const t = now();
+    step.call(this);
+    busy += now()-t;
+    steps++;
+  };
+  const idle = () => {
+    if (!e.running) throw Error("Eolite stopped");
+    return proc.displayReady && e.yieldMode === "wait";
+  };
+  try {
+    await waitFor(idle);
+    if (e.loadedHostLibraries.size || [...e.loadedDllLibraries.values()].some(dll => dll.hostOverrideSet?.size)) {
+      throw Error("Guest libraries required");
+    }
+    const mode = (e.cpuWasmHelperBackend ? "JS + WASM" : "JS") + (repeat ? " (repeat)" : "");
+    log(mode + " launch " + Math.round(now()-start) + " ms, steps " + busy.toFixed(1) + " ms");
+    log([...e.loadedDllLibraries.keys()].join(" "));
+    const hashes = [checksum(proc.surface.buffer32)];
+    const timings = [];
+    const iterations = e.wasmLoopIterations;
+    for (let i=0;i<16;i++) {
+      const code = i < 8 ? "ArrowDown" : "ArrowUp";
+      const prev = steps;
+      busy = 0;
+      for (const type of ["keydown","keyup"]) {
+        proc.shellEl.dispatchEvent(new win.KeyboardEvent(type, {code,key:code,cancelable:true}));
+      }
+      await waitFor(() => steps > prev && idle());
+      timings.push(busy);
+      hashes.push(checksum(proc.surface.buffer32));
+    }
+    if (new Set(hashes).size < 9) throw Error("Selection did not move through eight rows");
+    timings.sort((a,b) => a-b);
+    log(mode + " 16 moves, median step time per key " + ((timings[7]+timings[8])/2).toFixed(2) +
+      " ms, total " + timings.reduce((a,b) => a+b,0).toFixed(1) + " ms, WASM iterations " +
+      (e.wasmLoopIterations-iterations));
+    log("Shared cache hits " + e.wasmCacheHits + ", compiled " + e.wasmLoopCompiles + " loops and " +
+      e.wasmBlockCompiles + " blocks, " + e.wasmBlockRuns + " block executions");
+    if (repeat && e.cpuWasmHelperBackend && !e.wasmCacheHits) throw Error("No cached code reused");
+    return hashes;
+  } finally {
+    e.step = step;
+    if (!repeat) e.stop();
+  }
+}
+async function run() {
+  frame.src = "../launcher.html";
+  const win = frame.contentWindow;
+  await waitFor(() => win.__app?.sessionManager);
+  const session = win.__app.sessionManager;
+  await waitFor(() => session.desktopBackgroundData.length &&
+    session.processes.filter(p => /^@icon$/i.test(p.name)).length >= 2 &&
+    session.processes.some(p => /^@reshare$/i.test(p.name) && ["sleep","wait"].includes(p.emulator.yieldMode)));
+  const reference = await measure(win,session,true);
+  const actual = await measure(win,session,false);
+  if (actual.some((hash,i) => hash !== reference[i])) throw Error("Frame mismatch");
+  const warm = await measure(win,session,false,true);
+  if (warm.some((hash,i) => hash !== reference[i])) throw Error("Relaunch frame mismatch");
+  log("Complete. All 17 frames match on both launches.");
+}
+run().catch(error => log(String(error)));
+</script>

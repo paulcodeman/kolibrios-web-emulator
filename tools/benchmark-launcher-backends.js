@@ -150,13 +150,9 @@ async function runLauncherBenchmark(browser, backend, iterationIndex, sampleMs, 
     viewport: { width: 1280, height: 800 }
   });
   try {
-    await context.addInitScript((mode) => {
-      try {
-        localStorage.setItem("kosemu.cpuBackendMode", String(mode || ""));
-      } catch (err) {
-        void err;
-      }
-    }, backend);
+    if (backend === "js") {
+      await context.addInitScript(() => Object.defineProperty(window, "WebAssembly", {value:undefined}));
+    }
     const page = await context.newPage();
 
     const bootStart = nowMs();
@@ -256,7 +252,7 @@ async function main() {
   try {
     const results = [];
     for (let i = 0; i < DEFAULT_ITERATIONS; i += 1) {
-      for (const backend of ["js", "wasm"]) {
+      for (const backend of ["js", "auto"]) {
         const result = await runLauncherBenchmark(
           browser,
           backend,
@@ -270,25 +266,25 @@ async function main() {
     }
 
     const js = summarizeBackend(results, "js");
-    const wasm = summarizeBackend(results, "wasm");
+    const wasm = summarizeBackend(results, "auto");
 
     console.log("");
     console.log("Median summary");
     console.log(
-      `bootReady: JS=${formatMs(js.bootReadyMs)} WASM=${formatMs(wasm.bootReadyMs)} ` +
+      `bootReady: JS=${formatMs(js.bootReadyMs)} JS+JIT=${formatMs(wasm.bootReadyMs)} ` +
       `speedup=${formatRatio(js.bootReadyMs, wasm.bootReadyMs, false)}`
     );
     console.log(
-      `bootStable: JS=${formatMs(js.bootStableMs)} WASM=${formatMs(wasm.bootStableMs)} ` +
+      `bootStable: JS=${formatMs(js.bootStableMs)} JS+JIT=${formatMs(wasm.bootStableMs)} ` +
       `speedup=${formatRatio(js.bootStableMs, wasm.bootStableMs, false)}`
     );
     console.log(
-      `appLaunch: JS=${formatMs(js.appLaunchMs)} WASM=${formatMs(wasm.appLaunchMs)} ` +
+      `appLaunch: JS=${formatMs(js.appLaunchMs)} JS+JIT=${formatMs(wasm.appLaunchMs)} ` +
       `speedup=${formatRatio(js.appLaunchMs, wasm.appLaunchMs, false)}`
     );
     console.log(
       `systemBusyCount(avg): JS=${js.busyCount.toFixed(0)}/${js.freqHz.toFixed(0)} ` +
-      `WASM=${wasm.busyCount.toFixed(0)}/${wasm.freqHz.toFixed(0)}`
+      `JS+JIT=${wasm.busyCount.toFixed(0)}/${wasm.freqHz.toFixed(0)}`
     );
   } finally {
     await browser.close();

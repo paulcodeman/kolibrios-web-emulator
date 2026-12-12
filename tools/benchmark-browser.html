@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>KolibriOS performance check</title>
+<style>body{background:#121922;color:#def;font:16px monospace;padding:2rem} canvas{max-width:100%}pre{white-space:pre-wrap}</style>
+<h2>KolibriOS / PLASMA</h2>
+<pre id="report"></pre>
+<canvas></canvas>
+    <script src="../src/boot.js"></script>
+    <script src="../src/vendor/lzma_worker-min.js"></script>
+    <script src="../src/vendor/fflate-umd.js"></script>
+    <script src="../src/format/bytes.js"></script>
+    <script src="../src/format/kex-loader.js"></script>
+    <script src="../src/gfx/font-5x7.js"></script>
+    <script src="../src/gfx/kolibri-font-assets.js"></script>
+    <script src="../src/gfx/kolibri-font.js"></script>
+    <script src="../src/gfx/kolibri-skin-assets.js"></script>
+    <script src="../src/gfx/kolibri-skin.js"></script>
+    <script src="../src/gfx/surface.js?v=0b3e2e5554"></script>
+    <script src="../src/core/access.js?v=924a7e240b"></script>
+    <script src="../src/libs/registry.js"></script>
+    <script src="../src/libs/runtime.js"></script>
+    <script src="../src/host/environment.js?v=6e34d505d2"></script>
+    <script src="../src/core/wasm-loop.js?v=886db5c887"></script>
+    <script src="../src/core/runtime.js?v=36c0d2f1eb"></script>
+    <script src="../src/core/execute.js?v=94d3188a52"></script>
+    <script src="../src/syscall/dispatcher.js?v=4ae4853eee"></script>
+    <script src="../src/core/wasm.js?v=e929c1fd89"></script>
+    <script src="../src/core/wasm-glue.js"></script>
+    <script src="../src/emulator.js?v=6ff31bfaf1"></script>
+<script>
+const report = document.querySelector("pre");
+const log = msg => report.textContent += msg + "\n";
+function verifyDamage(surface) {
+  surface.clear(0x123456);
+  surface.present();
+  surface.setPixel(11, 12, 0xabcdef);
+  surface.setPixel(13, 16, 0x010203);
+  surface.present();
+  const read = (x, y) => {
+    const gl = surface.gl;
+    if (!gl) return surface.ctx.getImageData(x, y, 1, 1).data;
+    const pixel = new Uint8Array(4);
+    gl.readPixels(x, surface.height - 1 - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    return pixel;
+  };
+  if (read(11,12).join() !== "171,205,239,255" || read(13,16).join() !== "1,2,3,255" ||
+      read(14,16).join() !== "18,52,86,255") throw Error("Partial present mismatch");
+  log("Partial present OK / " + (surface.gl ? "WebGL2" : "Canvas 2D"));
+}
+async function benchmark() {
+  const {createSurface} = KosEmu.gfx.surface;
+  const surface = createSurface(document.querySelector("canvas"), 800, 600, log);
+  const bytes = await (await fetch("../temp_plasma.kex")).arrayBuffer();
+  const image = KosEmu.core.loader.parseKex(bytes, "temp_plasma.kex");
+  const mode = new URLSearchParams(location.search).get("cpu") || "auto";
+  const emu = new KosEmu.emu.Emulator(surface, log, {cpuBackend: mode});
+  emu.scheduleStep = () => {};
+  emu.load(image);
+  emu.run();
+  const start = performance.now();
+  let active = 0;
+  for (let i = 0; i < 5000; i++) {
+    const t = performance.now();
+    emu.step();
+    active += performance.now() - t;
+    if (!emu.running) throw Error("PLASMA stopped");
+    if (emu.yieldMode === "wait") break;
+    if (i === 4999) throw Error("No wait event");
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  log("Time to first wait (CPU / wall) " + active.toFixed(1) + " / " + (performance.now()-start).toFixed(1) + " ms");
+  log("WASM loop iterations " + (emu.wasmLoopIterations || 0));
+  let hash = 0;
+  for (const pixel of surface.buffer32) hash = Math.imul(hash ^ pixel, 16777619);
+  log("Frame checksum " + (hash >>> 0).toString(16));
+  emu.stop();
+  for (const preferCanvas2D of [false, true]) {
+    const test = createSurface(document.createElement("canvas"), 64, 48, log, {preferCanvas2D});
+    verifyDamage(test);
+    test.destroy();
+  }
+}
+benchmark().catch(err => log(err.stack));
+</script>

@@ -1,0 +1,422 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { loadKosRuntime, readTargetImage } = require("./ui-harness");
+const { Emulator, createHeadlessSurface } = loadKosRuntime();
+const image = readTargetImage(path.join(__dirname, "..", "temp_plasma.kex"));
+
+function create(mode) {
+  const emu = new Emulator(createHeadlessSurface(800, 600), () => {}, {cpuBackend: mode});
+  emu.scheduleStep = () => {};
+  // Keep the CPU usage field in syscall 9 deterministic across runs.
+  emu.getWallClockMs = () => 1000;
+  emu.load(image);
+  emu.run();
+  return emu;
+}
+
+function compare(js, auto) {
+  assert.deepEqual(auto.cpu.regs, js.cpu.regs);
+  assert.deepEqual(auto.cpu.fpu, js.cpu.fpu);
+  assert.deepEqual(auto.cpu.xmm, js.cpu.xmm);
+  assert.deepEqual(auto.cpu.mmx, js.cpu.mmx);
+  for (const key of ["fpuTop", "fpuSize", "fpuStatusWord"]) assert.equal(auto.cpu[key], js.cpu[key]);
+  assert.equal(Buffer.compare(js.cpu.mem, auto.cpu.mem), 0, "guest RAM differs");
+  assert.deepEqual(auto.surface.buffer32, js.surface.buffer32);
+}
+
+function plasma(mode) {
+  const emu = create(mode);
+  const started = performance.now();
+  for (let i = 0; i < 100 && emu.yieldMode !== "wait"; i++) emu.step();
+  assert.equal(emu.yieldMode, "wait");
+  console.log(mode, Math.round(performance.now() - started), "ms,", emu.wasmLoopIterations, "compiled iterations");
+  return emu;
+}
+
+// Minimal guest snippets. Stop exactly at the budget, even in a partial loop.
+function loop(mode, body, budget, flags = 0x203, setup) {
+  const emu = create(mode);
+  const addr = 0x1000;
+  emu.cpu.mem.set([...body, 0x75, 256 - body.length - 2], addr);
+  emu.cpu.regs.set([0xfffffff1, 2000, 0x80000007, 0, 0x1300, 0, 0, 0x4000, addr, flags]);
+  emu._perfCalibrated = true;
+  if (setup) setup(emu.cpu);
+  emu.maxInstructions = budget;
+  emu.backgroundMaxInstructions = budget;
+  emu.step();
+  assert(emu.running);
+  return emu;
+}
+
+for (const [body, budget, flags] of [
+  [[0x01,0xd0,0x49], 1453], // add eax,edx / dec ecx / jnz
+  [[0x29,0xd0,0x49], 6000],
+  [[0x31,0xd0,0x49], 3000],
+  [[0x40,0xab,0x49], 4001],
+  [[0xad,0x81,0xf0,0xff,0xff,0xff,0x00,0xab,0x49], 8000], // invert RGB
+  [[0xac,0x83,0xc0,0xff,0xaa,0x49], 8000],
+  [[0x40,0xaa,0x49], 4000, 0x603], // backward stores must stay interpreted
+  [[0x40,0x83,0xf8,0x7f], 426],
+  [[0x01,0xd0,0x83,0xe9,1], 3000], // sub ecx,1
+  [[0x83,0xf9,0x7f,0x72,1,0x40,0x83,0xe9,1], 9874], // jb skips 126 increments
+  [[0x89,0x07,0x83,0xc7,3,0x83,0xe9,1], 4001], // overlapping stores
+  [[0x43,0x39,0xcb], 6000]
+]) {
+  const auto = loop("auto", body, budget, flags);
+  const js = loop("js", body, budget, flags);
+  compare(js, auto);
+  if (flags & 0x400) assert.equal(auto.wasmLoopIterations, 0);
+  else assert(auto.wasmLoopIterations > 0, body.join());
+  auto.stop();
+  js.stop();
+}
+
+// Follow a mixed x87/integer path across a conditional branch. Exercise
+// base-less SIB addressing, SAHF, a rounded integer store and a 64-bit store.
+for (const value of [-2.5, 0, 3.5]) {
+  const body = [
+    0xdd,0x04,0xdd,0,0x30,0,0, // fld qword [ebx*8+0x3000]
+    0xd9,0xe4,0xdf,0xe0,0x9e, // ftst / fnstsw ax / sahf
+    0x73,2,0xd9,0xe0,         // jnc positive / fchs
+    0xdb,0x17,0xdd,0x5f,8     // fist [edi] / fstp qword [edi+8]
+  ];
+  const setup = ({view, regs}) => {
+    regs[3] = 2;
+    view.setFloat64(0x3010,value,true);
+  };
+  const n = value < 0 ? 8 : 7;
+  const js = loop("js", body, n, 0x203, setup);
+  const auto = create("auto");
+  auto.cpu.mem.set([...body,0x75,256-body.length-2],0x1000);
+  auto.cpu.regs.set([0xfffffff1,2000,0x80000007,0,0x1300,0,0,0x4000,0x1000,0x203]);
+  setup(auto.cpu);
+  assert.equal(auto.executeHotPath(0x1000,n),n);
+  compare(js,auto);
+  assert.equal(auto.cpu.view.getFloat64(0x4008,true),Math.abs(value));
+  js.stop();
+  auto.stop();
+}
+
+// Shift every possible byte twice, covering both interpreted and compiled iterations.
+for (const signed of [false, true]) {
+  const body = [0xc0, signed ? 0x3e : 0x2e, 2, 0x46]; // sar/shr byte [esi],2 / inc esi
+  const setup = ({regs,mem}) => {
+    mem[0x1000 + body.length] = 0xe2; // loop
+    regs[6] = 0x3000;
+    regs[1] = 512;
+    for (let i=0;i<512;i++) mem[0x3000+i] = i;
+  };
+  const auto = loop("auto", body, 512*3, 0x203, setup);
+  const js = loop("js", body, 512*3, 0x203, setup);
+  compare(js,auto);
+  assert(auto.wasmLoopIterations > 0);
+  for (let i=0;i<512;i++) {
+    const byte = i & 255;
+    const value = signed && byte >= 128 ? byte - 256 : byte;
+    assert.equal(auto.cpu.mem[0x3000+i], Math.floor(value/4) & 255);
+  }
+  auto.stop();
+  js.stop();
+}
+
+// A strided loop writes two bytes for each input byte. Reject the
+// complete batch before touching RAM on an invalid read or write.
+{
+  const body = [0x0f,0xb6,0x16,0xc1,0xe2,3,0x66,0x89,0x17,0x83,0xc7,3,0x46,0x39,0xde];
+  const setup = ({regs,mem}) => {
+    regs[6]=0x2000;
+    regs[3]=0x2800;
+    for (let i=0;i<2048;i++) mem[0x2000+i]=i;
+  };
+  const auto = loop("auto",body,6006,0x203,setup);
+  const js = loop("js",body,6006,0x203,setup);
+  compare(js,auto);
+  const batch = auto.basicBlockCache.get(0x1000).wasmLoop;
+  assert(auto.wasmLoopIterations>0);
+  const {mem,regs} = auto.cpu;
+  for (const [src,dst] of [[mem.length-1,0x3000],[0x2000,mem.length-3],[0x2000,0x0ffd]]) {
+    regs[6]=src;
+    regs[7]=dst;
+    const before = regs.slice(), bytes = mem.slice(dst,dst+32);
+    assert.equal(batch(28),0);
+    assert.deepEqual(regs,before);
+    assert.deepEqual(mem.slice(dst,dst+32),bytes);
+  }
+  js.stop();
+  auto.stop();
+}
+
+// All pairs of byte values, including opposing borrows in adjacent lanes.
+{
+  const guest = create("js");
+  const mmx = guest.cpuHelperBackend;
+  for (let a=0;a<256;a++) for (let b=0;b<256;b++) {
+    const x = a | ((255-a)<<8) | (b<<16) | ((255-b)<<24);
+    const y = b | ((255-b)<<8) | (a<<16) | ((255-a)<<24);
+    const sub = mmx.psubusb32(x,y), avg = mmx.pavgb32(x,y);
+    for (let shift=0;shift<32;shift+=8) {
+      const left = (x>>>shift)&255, right = (y>>>shift)&255;
+      assert.equal((sub>>>shift)&255,Math.max(0,left-right));
+      assert.equal((avg>>>shift)&255,Math.ceil((left+right)/2));
+    }
+  }
+  guest.stop();
+}
+
+// A word exchange preserves both high halves. A scalar MOVD store must
+// leave the next dword intact. Test the reference decoder independently.
+for (const mode of ["js","auto"]) {
+  const guest = create(mode);
+  const {mem,regs,xmm,view} = guest.cpu;
+  regs[0] = 0x1234aaaa;
+  regs[3] = 0xfedcbbbb;
+  regs[7] = 0x4000;
+  xmm[0] = 0x11223344;
+  xmm[1] = 0x55667788;
+  mem.set([0x66,0x93,0x66,0x0f,0x7e,0x07],0x1000);
+  view.setUint32(0x4004,0xdeadbeef,true);
+  assert(guest.executeBasicInstruction(0x1000));
+  assert.equal(regs[0],0x1234bbbb);
+  assert.equal(regs[3],0xfedcaaaa);
+  assert(guest.executeBasicInstruction(0x1002));
+  assert.equal(view.getUint32(0x4000,true),0x11223344);
+  assert.equal(view.getUint32(0x4004,true),0xdeadbeef);
+  guest.stop();
+}
+
+// Nested decrement loops must also yield within a partially executed row.
+// A separate scalar SSE loop checks upper lanes and the journaled store.
+for (const body of [
+  [0xb2,0x05,0x40,0xfe,0xca,0x75,0xfb,0x49],
+  [0x0f,0x28,0xd1,0xf3,0x0f,0x58,0xd0,0x66,0x0f,0x7e,0x17,0x49],
+  [0x66,0x01,0xd0,0x66,0x93,0x49]
+]) {
+  const setup = ({xmm}) => xmm.set([0x3f800000,1,2,3,0x40000000,4,5,6]);
+  const js = loop("js",body,5701,0x203,setup);
+  const auto = loop("auto",body,5701,0x203,setup);
+  compare(js,auto);
+  assert(auto.wasmLoopIterations > 0);
+  js.stop();
+  auto.stop();
+}
+
+// Sum bytes into a register pair with a nonzero high addend. Also cover
+// ADC reading the updated low byte (must not be folded into a word add).
+for (const src of [0xe7,0xdf]) {
+  const body = [0x02,0x1e,0x10,src,0x46,0x49]; // add bl,[esi] / adc bh,ah|bl / inc esi / dec ecx
+  const setup = ({regs,mem}) => {
+    regs[6]=0x3000;
+    regs[3]=0x1234ffff;
+    for (let i=0;i<2000;i++) mem[0x3000+i]=i;
+  };
+  const js = loop("js",body,10000,0x203,setup);
+  const auto = loop("auto",body,10000,0x203,setup);
+  compare(js,auto);
+  assert(auto.wasmLoopIterations > 0);
+  js.stop();
+  auto.stop();
+}
+
+// Inline two guest calls. Check the stack contents left by CALL and PUSH,
+// and CF from CMP surviving DEC through a taken near branch.
+for (const [body, budget, setup] of [
+  // A CALL at the back-edge target cannot rely on a preceding basic block.
+  [[0xe8,0x7b,0,0,0,0x49], 10000, ({mem}) => mem.set([0x40,0xc3],0x1080)],
+  // Shift and mask each packed pixel in place.
+  [[0x8b,7,0xd1,0xe8,0x25,0x7f,0x7f,0x7f,0,0xab,0x49], 12000,
+    ({mem}) => mem.fill(0x99,0x4000,0x6000)],
+  // Walk a column in either direction with a register-supplied row pitch.
+  ...[8,-8].map(pitch => [[0x89,7,0x01,0xd7,0x49], 4000, ({regs}) => {
+    regs[2] = pitch;
+    regs[1] = 1000;
+  }]),
+  [[0x8a,0x06,0xe8,0x79,0,0,0,0x49], 26000, ({mem}) => {
+    mem.set([0x50,0xe8,0x1a,0,0,0,0x58,0xc3], 0x1080);
+    mem.set([0x83,0xfb,0,0x0f,0x84,1,0,0,0,0x90,0x3c,0xff,0xc3], 0x10a0);
+  }],
+  // LODSB, OR AL,AL, JZ exit, CMP AL,10, JNZ. Exit on zero or newline.
+  ...[0,10].map(byte => [[0xac,0x08,0xc0,0x74,4,0x3c,10], byte ? 5000 : 4998, ({regs,mem}) => {
+    regs[6] = 0x3000;
+    mem.fill(32,0x3000,0x3000+999);
+    mem[0x3000+999] = byte;
+  }])
+]) {
+  const auto = loop("auto", body, budget, 0x202, setup);
+  const js = loop("js", body, budget, 0x202, setup);
+  assert(auto.wasmLoopIterations > 0, body.join());
+  if (body[0] === 0xe8) assert(auto.callLoopCache.has(0x1000));
+  compare(js, auto);
+  auto.stop();
+  js.stop();
+}
+
+// A top-tested loop reserves room for the comparison after the last JMP.
+// Exercise both widths of JMP, JAE rel32 and budgets inside the next pass.
+function whileLoop(mode, body, budget, wide) {
+  const size = 8 + body.length + (wide ? 5 : 2);
+  const back = wide ? [0xe9, (-size)&255,255,255,255] : [0xeb,256-size];
+  return loop(mode, [], budget, 0x202, ({mem,regs}) => {
+    regs[2] = 0;
+    mem.set([0x39,0xcb,0x0f,0x83,size-8,0,0,0,...body,...back], 0x1000);
+  });
+}
+for (const [body,budget,wide] of [
+  [[0x26,0x89,0x1f,0x8d,0x7f,4,0x43], 12002, false],
+  [[0x43,0x89,0xd8,0x83,0xe0,1,0x74,2,0xd1,0xe8], 6143, true],
+  [[0x43,0x89,0xd8,0x31,0xd2,0xf7,0xf1,0x92], 9266, true],
+  // Return to the interpreter when the branch around PUSH/POP falls through.
+  [[0x43,0x83,0xfb,0x7f,0x75,6,0x68,7,0,0,0,0x58], 4021, true]
+]) {
+  const auto = whileLoop(undefined,body,budget,wide);
+  const js = whileLoop("js",body,budget,wide);
+  assert(auto.wasmLoopIterations > 0);
+  compare(js,auto);
+  auto.stop();
+  js.stop();
+}
+
+// A sequence of independent CALL sites, with no loop in caller or callee.
+// A new process reuses the same function at another base, with its own RAM.
+function repeatedCalls(mode, target, calls, increment, seed) {
+  const fn = [
+    0x83,0xc0,increment, 0x89,0x07, 0x83,0xc7,4, 0x89,0xc3,
+    0x01,0xd3, 0x31,0xcb, 0x89,0x1f, 0x83,0xc7,4, 0x43, 0xc3
+  ];
+  return loop(mode, [], calls * 11, 0x203, ({mem,view,regs}) => {
+    regs[0] = seed;
+    regs[4] = 0x3500;
+    mem.set(fn,target);
+    for (let i=0;i<calls;i++) {
+      const pc = 0x1000 + i*5;
+      mem[pc] = 0xe8;
+      view.setInt32(pc+1,target-pc-5,true);
+    }
+  });
+}
+const first = repeatedCalls(undefined,0x2000,200,7,5);
+compare(repeatedCalls("js",0x2000,200,7,5),first);
+assert(first.wasmBlockCompiles > 0 && first.wasmBlockRuns > 0);
+assert.equal(first.wasmLoopIterations,0);
+const firstRam = first.cpu.mem.slice();
+const second = repeatedCalls(undefined,0x2400,12,7,0xfffffff0);
+compare(repeatedCalls("js",0x2400,12,7,0xfffffff0),second);
+assert(second.wasmCacheHits > 0 && second.wasmBlockRuns > 0);
+assert.equal(second.wasmBlockCompiles,0);
+assert.deepEqual(first.cpu.mem,firstRam);
+const changed = repeatedCalls(undefined,0x2400,12,8,1);
+compare(repeatedCalls("js",0x2400,12,8,1),changed);
+assert.equal(changed.wasmCacheHits,0);
+const cachedFn = second.basicBlockCache.get(0x2400).wasmBlock;
+second.writeMem8(0x2402,9);
+assert.equal(cachedFn(100),0);
+assert(!second.basicBlockCache.has(0x2400));
+for (const emu of [first,second,changed]) emu.stop();
+console.log("PASS independent calls, relocated cache hit, changed code and process isolation");
+
+const test = loop("auto", [0x40,0xaa,0x49], 4000);
+const block = test.basicBlockCache.get(0x1000);
+assert(block.wasmLoop);
+assert.equal(block.wasmLoop(3), 0);
+test.cpu.regs[7] = 0x1000;
+assert.equal(block.wasmLoop(200), 0);
+test.cpu.regs[7] = test.cpu.mem.length - 1;
+assert.equal(block.wasmLoop(200), 0);
+test.cpu.regs[7] = 0x4000;
+test.writeMem8(block.end, 0x74);
+assert.equal(block.wasmLoop(200), 0);
+test.writeMem8(block.start, 0x90);
+assert(!test.basicBlockCache.has(block.start));
+test.stop();
+
+const journal = loop("auto", [0x89,0x07,0x83,0xc7,3,0x83,0xe9,1], 4000);
+const runBatch = journal.basicBlockCache.get(0x1000).wasmLoop;
+journal.cpu.regs[7] = journal.cpu.mem.length - 4;
+const before = journal.cpu.regs.slice();
+const tail = journal.cpu.mem.slice(-4);
+assert.equal(runBatch(200), 0);
+assert.deepEqual(journal.cpu.regs, before);
+assert.deepEqual(journal.cpu.mem.slice(-4), tail);
+journal.stop();
+
+// MOVD + CVTSS2SI, then a short row of stores inside an outer loop.
+if (WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,5,5,2,0,1,0,1]))) {
+  const body = [
+    0x66,0x0f,0x6e,0xc6,0xf3,0x0f,0x2d,0xc0,0x31,0xd2,
+    0x89,7,0x83,0xc7,4,0x42,0x83,0xfa,4,0x72,0xf5,
+    0x43,0x39,0xcb
+  ];
+  const setup = ({regs,xmm}) => {
+    regs[6] = 0x40200000; // 2.5, ties to even
+    xmm.fill(0xffffffff);
+  };
+  const auto = loop("auto",body,32693,0x203,setup);
+  const js = loop("js",body,32693,0x203,setup);
+  compare(js,auto);
+  assert.equal(auto.cpu.view.getUint32(0x4000,true),2);
+  const run = auto.basicBlockCache.get(0x1000).wasmLoop;
+  assert(run);
+  const {mem,regs,xmm} = auto.cpu;
+  regs[8] = 0x1000;
+  regs[7] = mem.length-9; // Two unaligned stores succeed before the third traps.
+  const snapshot = [mem.slice(),regs.slice(),xmm.slice()];
+  assert.equal(run(20000),0);
+  assert.equal(Buffer.compare(snapshot[0],mem),0);
+  assert.deepEqual(regs,snapshot[1]);
+  assert.deepEqual(xmm,snapshot[2]);
+  auto.stop();
+  js.stop();
+}
+
+// A counted loop with overlapping 128-bit stores. Cut the batch at
+// both odd and even ECX values, then force a partially journaled store.
+if (WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,5,5,2,0,1,0,1]))) {
+  const body = [
+    0x0f,0x28,0xc1,       // movaps xmm0,xmm1
+    0x0f,0x59,0xc1,       // mulps xmm0,xmm1
+    0xf2,0x0f,0x7c,0xc0,  // haddps xmm0,xmm0
+    0x0f,0x11,0x07,       // movups [edi],xmm0
+    0x83,0xc7,0x0c        // add edi,12
+  ];
+  const setup = ({mem,xmmF}) => {
+    mem[0x1000+body.length]=0xe2; // LOOP
+    xmmF.set([1,-3,5,2],4);
+  };
+  for (const budget of [9877,9883]) {
+    const js = loop("js",body,budget,0x203,setup);
+    const auto = loop("auto",body,budget,0x203,setup);
+    compare(js,auto);
+    assert(auto.wasmLoopIterations>0);
+    const {mem,regs,xmm} = auto.cpu;
+    regs[8]=0x1000;
+    regs[7]=mem.length-23;
+    const before=[mem.slice(-23),regs.slice(),xmm.slice()];
+    assert.equal(auto.basicBlockCache.get(0x1000).wasmLoop(20000),0);
+    assert.deepEqual([mem.slice(-23),regs,xmm],before);
+    js.stop();
+    auto.stop();
+  }
+}
+
+const grown = loop("auto", [0x40,0x49], 1500);
+assert(grown.wasmLoopIterations > 0);
+const oldLoop = grown.basicBlockCache.get(0x1000).wasmLoop;
+assert(grown.ensureMemoryCapacity(grown.cpu.mem.length + 4096));
+assert.equal(oldLoop(100), 0);
+assert(!grown.basicBlockCache.has(0x1000));
+grown.stop();
+
+const backend = globalThis.KosEmu.emu.createWasmCpuBackend;
+try {
+  globalThis.KosEmu.emu.createWasmCpuBackend = () => { throw Error("WASM blocked"); };
+  const fallback = loop(undefined, [0x40,0x49], 1500);
+  assert.equal(fallback.cpuBackend, "js");
+  assert.equal(fallback.wasmLoopIterations, 0);
+  compare(loop("js", [0x40,0x49], 1500), fallback);
+} finally {
+  globalThis.KosEmu.emu.createWasmCpuBackend = backend;
+}
+
+const accelerated = plasma("auto");
+assert(accelerated.wasmLoopIterations > 0);
+compare(plasma("js"), accelerated);
+console.log("PASS guest registers, FPU, RAM, frame, instruction budgets and write guards");

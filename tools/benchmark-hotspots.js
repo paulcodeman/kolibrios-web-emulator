@@ -513,7 +513,7 @@ function makeTests() {
     },
     {
       group: "Graphics",
-      name: "rectangle fill via setPixel",
+      name: "rectangle fill via sysDrawRect",
       unit: "pixel",
       iterations: 35,
       unitsPerIteration: 640 * 480,

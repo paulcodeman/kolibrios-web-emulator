@@ -6,8 +6,8 @@ Runs as a static HTML/JS app (no server required). Supports both browser and hea
 
 ## Features
 
-- Interpreter-only CPU core with growing opcode and FPU coverage
-- GPU-backed rendering (WebGL2 with 2D fallback)
+- JS x86 interpreter with optional WebAssembly compilation of hot loops
+- WebGL2 rendering with partial texture uploads and a Canvas 2D fallback
 - `int 0x40` syscall dispatch with live tracing toggles
 - KPCK-packed .kex unpacking via in-browser LZMA
 - Speed control with auto-calibration (measures baseline, cubic ratio mapping)
@@ -40,6 +40,94 @@ python -m http.server 8000 --bind 127.0.0.1
 
 Open `http://127.0.0.1:8000/`. Direct `file://` opening is browser-dependent;
 resource requests and optional features can be subject to browser restrictions.
+
+### Performance
+
+Every browser launch starts with the JS interpreter. When WebAssembly is
+available it compiles frequently executed guest code automatically. If the browser blocks
+WebAssembly, execution continues in JS. No selector or saved CPU preference
+is required. For headless comparisons set `KOS_CPU_BACKEND=js`.
+
+The launcher, apps, marketplace, IDE and default Node harness load requested
+COFF libraries from the guest filesystem. They do not register JS versions
+of LIBIMG, CNV_PNG, LIBINI or HTTP. The old adapters remain available for
+isolated tests. The emulator still implements the kernel ABI in JavaScript.
+
+The runtime counts basic block executions and taken backward branches in
+every application and library. A frequently called function can qualify
+without a loop. Tiny blocks stay on the decoded JS path. Supported loops
+run in bounded WebAssembly batches, including some forward branches,
+direct calls, byte and word arithmetic, nested loops, scalar SSE operations,
+memory copies and balanced x87 expressions.
+
+Each page keeps up to 256 compiled modules in an LRU cache. Straight-line
+blocks match by instruction bytes even after relocation. Loop translations
+also require matching addresses. Each process binds the module to its
+own guest state. Reloading the page clears the cache.
+
+The interpreter handles unsupported paths. Compilation needs WebAssembly
+and page-aligned guest memory. Tracing opcodes or registers disables batching.
+WebGL2 or Canvas 2D presents changed regions. Processes without windows
+do not allocate a graphics context. WebGL2 can upload large indexed,
+grayscale and BGR(A) images in their original format. CPU reads expand
+the saved pixels on demand.
+
+[The DEMOS check](tools/benchmark-demos.html) launches each bundled demo,
+moves the pointer, captures the window and compares WebGL pixels with CPU
+pixels. Append `?demo=TUBE,WEB` to run a subset. The check allows up to
+60 seconds for each launch and samples up to 10 seconds after the window
+appears. The check waits longer for CPU-bound startup before the first
+event poll, within the same 60 second limit. Use `?demo=BUDHBROT&frames=2`
+to measure the interval between the blank and completed images.
+During startup the window shows elapsed CPU time after 500 ms without a
+system call. Closing first sends the usual button event. Before the first
+event poll, another 500 ms of CPU without a syscall cancels a busy launch
+if the close request is still pending.
+Use `?local=1&frames=60` to select a local KEX. Add `&key=Space` to
+send Space after the first frame. When the program uses static INFINITY
+buffers, the test reports Web Audio state, peak and buffer durations.
+Use `?3d` for the seven programs under /3D or `?3d=GEARS,VIEW3DS` for
+a subset. The test allows up to 180 seconds per scene before checking
+close, compares pixel changes and shows thumbnails for visual inspection.
+FPS counts guest presentations, which may exceed the display refresh rate.
+For a sustained frame-rate sample, append `?demo=TUBE&frames=100`. The
+test counts image presentations, including guest waits between frames,
+and reports the time spent in emulator steps. The first frame starts
+the timer. The Node test compares JS and automatic execution at fixed instruction
+budgets with a simulated clock. Use `--repeat=3` for median timings.
+
+The desktop and benchmark accept an optional `cpuMHz` query parameter
+(integer 1 to 4294, default 2400). It sets the frequency reported to all
+guests in the page. Timer ticks and instruction budgets stay unchanged.
+For example, UNVWATER requests an 80 ms sleep at 2400 MHz and no sleep
+at 200 MHz. Compare `?demo=UNVWATER&frames=60` with
+`?demo=UNVWATER&frames=60&cpuMHz=200` on the DEMOS check.
+
+[The Eolite benchmark](tools/benchmark-eolite.html) measures launch and
+16 selection moves in the bundled file manager. It compares frame checksums
+across JS, automatic acceleration and a second accelerated launch, then
+reports cache reuse and time inside emulator steps.
+
+Open [the desktop benchmark](tools/benchmark-desktop.html) to launch
+CALCPLUS, TINYPAD and SHELL during desktop startup. It checks guest DLLs,
+measures idle activity and times screen ownership and color lookups.
+
+With the local server running, open [the PLASMA benchmark](tools/benchmark-browser.html)
+or append `?cpu=js` to compare. The page measures time inside emulator steps
+and elapsed time up to the first wait, then checks partial updates by reading
+pixels back. This measures startup for one app, not sustained FPS.
+
+```sh
+node tools/autotest-wasm-loops.js
+node tools/autotest-infinity.js
+node tools/autotest-sse2-3d.js
+node tools/autotest-demos.js --3d
+node tools/autotest-buddhabrot.js
+node tools/autotest-demos.js --repeat=3
+node tools/autotest-tube.js
+node tools/autotest-guest-libraries.js
+node tools/benchmark-hotspots.js
+```
 
 ### Headless
 

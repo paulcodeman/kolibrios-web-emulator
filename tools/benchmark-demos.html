@@ -1,0 +1,290 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DEMOS guest performance check</title>
+<style>
+  body { background:#121922; color:#def; font:15px monospace }
+  iframe { width:1024px; height:768px; border:0 }
+  pre { white-space:pre-wrap }
+</style>
+<pre>DEMOS / 1024 x 768
+</pre>
+<iframe title="Desktop"></iframe>
+<script>
+const frame = document.querySelector("iframe");
+const log = message => document.querySelector("pre").textContent += message + "\n";
+const now = () => performance.now();
+async function waitFor(test) {
+  const end = now() + 45000;
+  while (!test()) {
+    if (now() > end) throw Error("Timeout " + test);
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+function verify(surface) {
+  const {gl,width:w,height:h} = surface;
+  const pixels = surface.buffer32;
+  if (!pixels) throw Error("No display buffer");
+  if (gl) {
+    const data = new Uint8Array(w*h*4);
+    gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,data);
+    if (gl.getError()) throw Error("WebGL error");
+    const result = new Uint32Array(data.buffer);
+    for (let y=0;y<h;y++) for (let x=0;x<w;x++) {
+      if ((result[(h-1-y)*w+x] ^ pixels[y*w+x]) & 0xffffff) throw Error("Pixel mismatch at "+x+","+y);
+    }
+  }
+  return new Set(pixels).size;
+}
+function testGpu(win) {
+  const surface = win.KosEmu.gfx.surface.createSurface(win.document.createElement("canvas"),96,80,log);
+  try {
+    if (!surface.gl) { log("WebGL2 unavailable, using CPU image conversion"); return; }
+    const palette = new Uint32Array(256);
+    const mem = new Uint8Array(30000);
+    for (const format of [8,8,9,24,32]) {
+      for (let i=0;i<256;i++) palette[i] = 0xff000000 | i*0x10305;
+      for (let i=0;i<mem.length;i++) mem[i] = i*47;
+      if (!surface.stageImage(mem,3,69,65,7,9,69*(format>>3)+1,format,palette)) throw Error("No upload");
+      mem.fill(0);
+      palette.fill(0);
+      const buffer = surface.rectBuffer(0,0,3,3);
+      buffer[0] = 0xffaa1122;
+      surface.markDirty(0,0,1,1);
+      surface.present();
+      if (!surface.image) throw Error("Unexpected image expansion");
+      if (verify(surface)<100) throw Error("Missing snapshot");
+      surface.setPixel(9,12,0xff00ff);
+      surface.present();
+      verify(surface);
+    }
+    log("GPU pixel tests passed (palette, grayscale, BGR, BGRA, mixed CPU draws)");
+  } finally { surface.destroy(); }
+}
+async function measure(session,path,localProcess) {
+  const proc = localProcess || session.launchPath("/sys"+path,{activate:true});
+  const e = proc.emulator, start = now();
+  let images=0,steps=0,busy=0,first=0,moved=0,format="";
+  const step = e.step, draw = e.drawImageFromMemory;
+  const params = new URLSearchParams(location.search);
+  const target = Math.max(0,Number(params.get("frames"))|0);
+  const scene = params.has("3d");
+  const timeout = scene ? 180000 : 60000;
+  let initialPixels = null, changes = 0, firstDraw = 0;
+  const pressSpace = localProcess && params.get("key")==="Space";
+  let presented = 0, lastImage = 0, presentTime = 0, firstFrame = 0, lastFrame = 0;
+  let firstBusy = 0, lastBusy = 0, firstPresent = 0, lastPresent = 0;
+  const present = e.presentIfNeeded;
+  e.presentIfNeeded = function(force) {
+    const t = now();
+    const result = present.call(this,force);
+    if ((target || scene) && images !== lastImage && !this.surfaceDirty && proc.displayReady) {
+      lastImage = images;
+      lastFrame = now();
+      presentTime += lastFrame-t;
+      lastPresent = presentTime;
+      presented++;
+      if (presented === 1) {
+        firstFrame = lastFrame;
+        firstDraw = lastFrame - start;
+        firstPresent = presentTime;
+      }
+    }
+    return result;
+  };
+  let analyser = null, peak = 0;
+  const samples = new Float32Array(2048);
+  let requestedExit = false;
+  const terminate = e.sysTerminate;
+  e.sysTerminate = function() {
+    requestedExit = true;
+    log(path+" guest requested exit at "+this.cpu.regs[8].toString(16));
+    return terminate.call(this);
+  };
+  e.step = function() {
+    const t = now();
+    const previous = presented;
+    step.call(this);
+    busy += now()-t;
+    if (previous !== presented) {
+      lastBusy = busy;
+      if (!previous) firstBusy = busy;
+      if (pressSpace && presented===1) e.queueKeyEvent(32,0x39,0,false);
+      if (pressSpace && presented===2) e.queueKeyEvent(0,0xb9,0,false);
+    }
+    steps++;
+  };
+  e.drawImageFromMemory = function(...args) {
+    images++;
+    format = (args[1]>>>16)+"x"+(args[1]&65535)+"x"+args[3];
+    return draw.apply(this,args);
+  };
+  try {
+    let report = 10000, thumb, colors, gpu;
+    function capture() {
+      const surface = proc.surface;
+      if (surface.right) surface.present();
+      colors = verify(surface);
+      gpu = surface.gl ? "WebGL2" : "Canvas";
+      if (colors < 2) throw Error("Uniform frame");
+      if (scene) {
+        const pixels = surface.buffer32;
+        if (!initialPixels) initialPixels = pixels.slice();
+        else {
+          changes = 0;
+          for (let i=0;i<pixels.length;i++) if (pixels[i]!==initialPixels[i]) changes++;
+        }
+      }
+      thumb = document.createElement("canvas");
+      thumb.width=target ? surface.width : scene ? 300 : 160;
+      thumb.height=target ? surface.height : scene ? Math.round(300*surface.height/surface.width) : 120;
+      if (target) thumb.style.display="block";
+      thumb.title=path;
+      thumb.getContext("2d").drawImage(proc.canvasEl,0,0,thumb.width,thumb.height);
+    }
+    while (e.running && now()-start < timeout) {
+      await new Promise(resolve => setTimeout(resolve,30));
+      // A guest can terminate in response to the previous input event.
+      if (!e.running || !proc.canvasEl) break;
+      if (localProcess && session.pcmAudioOutput) {
+        if (!analyser) {
+          analyser = session.speakerAudioContext.createAnalyser();
+          session.pcmAudioOutput.connect(analyser);
+        }
+        analyser.getFloatTimeDomainData(samples);
+        for (const sample of samples) peak = Math.max(peak,Math.abs(sample));
+      }
+      if (now()-start>report) {
+        log(path+" "+steps+" steps, "+Math.round(busy)+" ms CPU, "+e.wasmLoopIterations+" iterations, IP "+e.cpu.regs[8].toString(16));
+        report += 10000;
+      }
+      if (scene && proc.displayReady && !moved && presented) {
+        capture();
+        const box = proc.canvasEl.getBoundingClientRect();
+        const win = proc.canvasEl.ownerDocument.defaultView;
+        proc.canvasEl.dispatchEvent(new win.MouseEvent("mousemove", {
+          clientX:box.left+box.width*0.68,clientY:box.top+box.height*0.6,bubbles:true
+        }));
+        moved++;
+      }
+      if (scene && !target) {
+        if (presented>=3 && now()-firstFrame>2500) break;
+        if (presented>=2 && now()-firstFrame>20000) break;
+        continue;
+      }
+      if (target) {
+        if (presented >= target) break;
+        continue;
+      }
+      if (proc.displayReady) {
+        // Give CPU-bound guests time to replace the initial blank image.
+        if (!e.hasPolledEvents && e.startupComputeMs >= 500 && images <= 1) continue;
+        if (!first) first = now();
+        const elapsed = now()-first;
+        if (moved < 6 && elapsed >= 700+100*moved) {
+          if (!moved) capture();
+          const box = proc.canvasEl.getBoundingClientRect();
+          const win = proc.canvasEl.ownerDocument.defaultView;
+          proc.canvasEl.dispatchEvent(new win.MouseEvent("mousemove", {
+            clientX:box.left+box.width*(0.25+moved*0.1),clientY:box.top+box.height*0.6,bubbles:true
+          }));
+          moved++;
+        }
+        if (elapsed>1400 && (images>=6 || (e.yieldMode === "wait" && !e.waitEventDeadlineAt) ||
+            (!images && (e.yieldMode === "sleep" || e.yieldDelay>0)) || elapsed>10000)) break;
+      }
+    }
+    if (e.running && proc.displayReady && proc.canvasEl) capture();
+    else if (!thumb || !requestedExit) throw Error(e.running ? "No window within "+(timeout/1000)+" s" : "Stopped unexpectedly");
+    if (scene) {
+      if (!presented) throw Error("No image presented");
+      log(path+" first image "+Math.round(firstDraw)+" ms, "+presented+" presentations, "+
+        changes+" pixels changed, "+e.loadedDllLibraries.size+" guest libraries");
+    }
+    if (target || (scene && presented>=2)) {
+      if (presented < 2) throw Error("Fewer than two frames presented");
+      const n = presented-1, span = lastFrame-firstFrame;
+      log(presented+" frames, "+(n*1000/span).toFixed(2)+" FPS, "+(span/n).toFixed(2)+
+        " ms/frame, step CPU "+((lastBusy-firstBusy)/n).toFixed(2)+" ms, including present submission "+
+        ((lastPresent-firstPresent)/n).toFixed(2)+" ms");
+      if (presented < target) throw Error("Frame target timed out");
+    }
+    log(path.split("/").pop()+" "+gpu+" "+colors+
+      " colors, "+images+" images "+format+", "+(proc.surface?.gpuImageDraws||0)+" shader draws, "+
+      e.wasmLoopIterations+" JIT iterations, "+e.wasmBlockRuns+" JIT blocks, "+steps+" steps, "+Math.round(busy)+" ms CPU");
+    if (analyser) {
+      const decoded = Array.from(e.pcmBuffers.values()).filter(b => b.audioBuffer);
+      log("Web Audio "+session.speakerAudioContext.state+", peak "+peak.toFixed(4)+
+        ", played PCM buffers (ms): "+decoded.map(b=>Math.round(b.audioBuffer.duration*1000)).join(", "));
+    }
+    document.querySelector("iframe").before(thumb);
+    if (scene && !e.running) throw Error("Exited before the close test");
+    if (scene) {
+      const closeStart = now();
+      proc.performSystemButton("close");
+      const closeTimeout = Math.max(6000, Math.min(90000,firstDraw*1.5));
+      while (!proc.removed && now()-closeStart<closeTimeout) await new Promise(resolve=>setTimeout(resolve,25));
+      log(path+" close "+(proc.removed ? Math.round(now()-closeStart)+" ms" : "timed out"));
+      if (!proc.removed) throw Error("Window did not close in "+Math.round(closeTimeout)+" ms");
+      if (!changes) throw Error("No changed image confirmed");
+    }
+  } finally {
+    if (analyser) session.pcmAudioOutput.disconnect(analyser);
+    e.stop();
+  }
+}
+async function run() {
+  const params = new URLSearchParams(location.search);
+  const launcher = new URL("../launcher.html",location.href);
+  if (params.has("cpuMHz")) launcher.searchParams.set("cpuMHz",params.get("cpuMHz"));
+  frame.src = launcher.href;
+  const win = frame.contentWindow;
+  await waitFor(() => win.__app?.sessionManager);
+  const session = win.__app.sessionManager;
+  await waitFor(() => session.desktopBackgroundData.length &&
+    session.processes.filter(p => /^@icon$/i.test(p.name)).length >= 2 &&
+    session.processes.some(p => /^@reshare$/i.test(p.name) && ["sleep","wait"].includes(p.emulator.yieldMode)));
+
+  testGpu(win);
+  log("Guest CPU clock: "+session.getReportedCpuFrequencyHz()/1e6+" MHz");
+  if (params.has("local")) {
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.setAttribute("aria-label","Local KolibriOS program");
+    picker.onclick = () => session.primeSpeakerAudio();
+    frame.before(picker);
+    const file = await new Promise(resolve => {
+      picker.onchange = () => resolve(picker.files[0]);
+    });
+    picker.remove();
+    const app = win.__app;
+    app.loadImageFromBuffer(file.name,await file.arrayBuffer(),"Local benchmark");
+    log("Running "+file.name);
+    await measure(session,file.name,app.launchCurrentImage());
+    log("Finished 1 passed, 0 failed");
+    return;
+  }
+  const game = params.get("game");
+  const scene = params.has("3d");
+  const selected = scene ? params.get("3d") : game || params.get("demo");
+  const folder = scene ? "/3D/" : game ? "/GAMES/" : "/DEMOS/";
+  if (scene) log("3D tests: checking presentations, changed pixels and the close button");
+  const files = win.KosEmu.assets.builtinKolibriRoot.files.filter(file => file.path.toUpperCase().startsWith(folder));
+  let passed=0, failed=0;
+  for (const {path} of files) {
+    if (scene && /[.]3ds$/i.test(path)) continue;
+    if (selected && !selected.split(",").includes(path.split("/").pop())) continue;
+    if (scene) log("Launching "+path);
+    try {
+      await measure(session,path);
+      passed++;
+    } catch (error) {
+      log(path+" "+error);
+      failed++;
+    }
+  }
+  if (!passed && !failed) throw Error("No matching files in "+folder);
+  log("Finished "+passed+" passed, "+failed+" failed");
+}
+run().catch(error => log(String(error)));
+</script>
