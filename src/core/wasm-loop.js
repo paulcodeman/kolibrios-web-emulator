@@ -485,6 +485,16 @@
         flags=op===0 ? "add8" : "sub8";
         invalidate(b);
         carry=false;
+      } else if (counted && addr===start && (op===0x68 || op===0x6a) &&
+                 end===start+(op===0x68 ? 5 : 2)) {
+        // PUSH imm / LOOP initializes contiguous stack words. Validate the
+        // entire backward-write range and leave all arithmetic flags intact.
+        const value=op===0x68 ? view.getInt32(pc,true) : view.getInt8(pc);
+        pc+=op===0x68 ? 4 : 1;
+        if (!access(4,-4,4,true)) return null;
+        emit(GET,4,...constant(4),SUB,0x22,4,...constant(value),0x36,0,0);
+        advance(4,-4);
+        flags="preserve";
       } else if (op===0xab || op===0xaa) { // STOSD / STOSB
         const width=op===0xab ? 4 : 1;
         if (joins.length || !access(7,0,width,true)) return null;
@@ -563,7 +573,7 @@
     if (pc!==end || joins.length || repeat || depth!==fpArgs ||
         (!fpArgs && !ranges.some(r=>r.write))) return null;
     if (counted) {
-      if (!fpArgs && (!carry || !["inc","dec"].includes(flags) || counterWrites)) return null;
+      if (!fpArgs && ((flags!=="preserve" && (!carry || !["inc","dec"].includes(flags))) || counterWrites)) return null;
       delta[1]=-1;
       emit(GET,1,...constant(1),SUB,0x22,1,0x45,0x45,SET,AGAIN);
     } else if (branch===0x75 && carry && (flags==="inc" || flags==="dec")) {
@@ -638,7 +648,7 @@
       for (let i=1;i<=peak-fpArgs;i++) fpu[(fpuTop-i)&7]=0;
       for (let i=0;i<8;i++) regs[i]=out[i];
       const a=out[LEFT], b=out[RIGHT];
-      if (!fpArgs) {
+      if (!fpArgs && flags!=="preserve") {
         regs[9]=flags==="inc" ? helpers.updateAddFlags32Js(regs[9],a,b,a+b) :
           helpers.updateSubFlags32Js(regs[9],a,b,a-b);
         if (flags==="inc" || flags==="dec") regs[9]=(regs[9]&~1)|(out[COUNT]&1);
@@ -1642,6 +1652,32 @@
         pc += 4;
       } else if (op >= 0xb0 && op <= 0xb7) {
         bytes = put8(op & 7,constant(mem[pc++]));
+      } else if (blockOnly && (op === 0x6a || op === 0x68)) {
+        bytes = push(constant(op === 0x6a ? view.getInt8(pc++) : view.getInt32(pc,true)));
+        if (op === 0x68) pc+=4;
+      } else if (blockOnly && op === 0x0f && m >= 0xc8 && m <= 0xcf) {
+        pc++;
+        const dst=m&7;
+        bytes=[GET,dst,...constant(24),0x74,GET,dst,...constant(24),0x76,OR,
+          GET,dst,...constant(8),0x74,...constant(0xff0000),AND,OR,
+          GET,dst,...constant(8),0x76,...constant(0xff00),AND,OR,SET,dst];
+      } else if (blockOnly && op === 0xc1 && m >= 192 && r === 1) {
+        pc++;
+        const count=mem[pc++]&31;
+        bytes=count ? [GET,b,...constant(count),0x78,SET,b] : [];
+        // ROR sets CF and OF, so require a subsequent full flag producer.
+        if (count) result="mul";
+      } else if (blockOnly && op === 0x0f && (m === 0x94 || m === 0x95) &&
+                 mem[pc+1] >= 192 && (mem[pc+1]&0x38)===0 &&
+                 (flags==="sub" || flags==="logic32")) {
+        const dst=mem[pc+1]&7;
+        pc+=2;
+        bytes=put8(dst,[GET,LEFT,GET,RIGHT,m===0x94 ? 0x46 : 0x47]);
+      } else if (blockOnly && op === 0x0f && m === 0xaf && mem[pc+1] >= 192) {
+        const operand=mem[pc+1], dst=(operand>>3)&7;
+        pc+=2;
+        bytes=[GET,dst,GET,operand&7,0x6c,SET,dst];
+        result="mul";
       } else if (op === 0x24) {
         bytes = [GET,0,...constant(mem[pc++] | -256),AND,SET,0];
       } else if (op === 0xd2 && m >= 0xe8 && m <= 0xeb) {
@@ -1747,9 +1783,9 @@
           bytes = [...(reverse ? reg(r) : src),SET,LEFT,...rhs,SET,RIGHT,
             ...(reverse ? [...value,SET,r] : write(value))];
           result = op === 0x2b ? "sub" : "add";
-        } else if ([0x31,0x21,0x09].includes(op)) {
-          bytes = [...src,GET,r,op === 0x31 ? XOR : op === 0x21 ? AND : OR,SET,LEFT,
-            ...constant(0),SET,RIGHT,...write(reg(LEFT))];
+        } else if ([0x31,0x21,0x09].includes(op) || (blockOnly && op === 0x85)) {
+          bytes = [...src,GET,r,op === 0x31 ? XOR : op === 0x09 ? OR : AND,SET,LEFT,
+            ...constant(0),SET,RIGHT,...(op===0x85 ? [] : write(reg(LEFT)))];
           result = "logic32";
         } else if (op === 0x28 && !address) {
           bytes = [...byteReg(b),SET,LEFT,...byteReg(r),SET,RIGHT,...put8(b,[GET,LEFT,GET,RIGHT,SUB])];

@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 node tools/autotest-x87-d9f-ops.js
 node tools/autotest-x87-fprem-helpers.js
+node tools/autotest-cedit-bundled.js
 node tools/autotest-easyshot.js --js
 node tools/autotest-easyshot.js
 node tools/autotest-syspanel.js --js

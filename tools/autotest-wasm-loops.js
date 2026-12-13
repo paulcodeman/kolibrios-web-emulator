@@ -329,6 +329,59 @@ for (const mode of [4,5,7]) {
   }
 }
 
+// Contiguous stack initialization must preserve flags and instruction
+// budgets, and reject a wrapped or self-overlapping batch before any write.
+for (const body of [[0x6a,0xff],[0x68,0x78,0x56,0x34,0x12]]) {
+  const setup=({mem,regs})=>{
+    mem[0x1000+body.length]=0xe2;
+    regs[4]=0x10000;
+    regs[1]=1000;
+  };
+  const auto=loop("auto",body,1601,0x8d7,setup);
+  const js=loop("js",body,1601,0x8d7,setup);
+  assert(auto.wasmLoopIterations>0);
+  compare(js,auto);
+  const batch=auto.basicBlockCache.get(0x1000).wasmLoop;
+  for (const esp of [4,0x1010]) {
+    const {regs,mem}=auto.cpu;
+    regs[4]=esp;
+    regs[1]=32;
+    const before=regs.slice(), ram=mem.slice(0,0x1040);
+    assert.equal(batch(64),0);
+    assert.deepEqual(regs,before);
+    assert.deepEqual(mem.slice(0,0x1040),ram);
+  }
+  auto.stop();
+  js.stop();
+}
+
+// A CEdit-like leaf: SETcc uses the preceding compare/test's zero flag,
+// and BSWAP, ROR and IMUL must leave exact architectural state.
+for (const seed of [0,1,0x80000000,0xffffffff,0x00100200]) {
+  const fn=[
+    0x6a,0xff,0x5b, // PUSH -1; POP EBX
+    0x0f,0xc8,0xc1,0xc8,8, // BSWAP EAX; ROR EAX,8
+    0x39,0xd8,0x0f,0x94,0xc4, // CMP EAX,EBX; SETE AH
+    0x85,0xc0,0x0f,0x95,0xc0, // TEST EAX,EAX; SETNE AL
+    0x0f,0xaf,0xc3,0x05,1,0,0,0,0xc3 // IMUL EAX,EBX; ADD EAX,1; RET
+  ];
+  const setup=({mem,view,regs})=>{
+    regs[0]=seed;
+    regs[4]=0x3600;
+    mem.set(fn,0x2800);
+    for(let i=0;i<240;i++){
+      const pc=0x1000+i*5;
+      mem[pc]=0xe8;
+      view.setInt32(pc+1,0x2800-pc-5,true);
+    }
+  };
+  const auto=loop("auto",[],240*12,0x8d7,setup);
+  const js=loop("js",[],240*12,0x8d7,setup);
+  assert(auto.wasmBlockRuns>0);
+  compare(js,auto);
+  auto.stop();
+  js.stop();
+}
 // A sequence of independent CALL sites, with no loop in caller or callee.
 // A new process reuses the same function at another base, with its own RAM.
 function repeatedCalls(mode, target, calls, increment, seed) {
