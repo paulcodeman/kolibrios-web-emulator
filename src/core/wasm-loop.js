@@ -969,6 +969,10 @@
             if (!code) return null;
             const extend=cc>=12 ? signed(prev.cmpWidth) : [];
             bytes=[GET,LEFT,...extend,GET,RIGHT,...extend,code];
+          } else if (prev?.test==="add" && (cc===2 || cc===3 || cc===8 || cc===9)) {
+            const sum=narrow([GET,LEFT,GET,RIGHT,ADD],prev.cmpWidth);
+            bytes=cc<4 ? [...sum,GET,LEFT,cc===2 ? 0x49 : 0x4f] :
+              [...sum,...signed(prev.cmpWidth),...constant(0),cc===8 ? 0x48 : 0x4e];
           } else if (prev?.test==="float" && cc===7) bytes=[GET,ST];
           else if (prev?.test==="sahf" && (cc===2 || cc===7)) {
             bytes=[GET,0,...constant(cc===2 ? 0x100 : 0x4100),AND,...(cc===7 ? [0x45] : [])];
@@ -980,14 +984,15 @@
       } else if (op===0xa1 || op===0xa3) {
         const ptr={addr:constant(read32())};
         bytes=op===0xa1 ? write({dst:0},read(ptr,width),width) : write(ptr,reg(0),width);
-      } else if (!prefix && (op===0xad || op===0xa5)) {
+      } else if (!prefix && (op===0xad || op===0xa5 || op===0xac || op===0xa4)) {
         usesES=true;
-        const src=load(reg(6));
-        const advance=[GET,6,...constant(4),ADD,SET,6];
-        if (op===0xad) bytes=[...src,SET,0,...advance];
+        const w=op&1 ? 4 : 1;
+        const src=load(reg(6),w);
+        const advance=[GET,6,...constant(w),ADD,SET,6];
+        if (op&8) bytes=[...write({dst:0},src,w),...advance];
         else {
-          const store=write({addr:reg(7)},src);
-          bytes=()=>[...store(),...advance,GET,7,...constant(4),ADD,SET,7];
+          const store=write({addr:reg(7)},src,w);
+          bytes=()=>[...store(),...advance,GET,7,...constant(w),ADD,SET,7];
         }
       } else if (op===0xab || (!prefix && op===0xaa)) {
         usesES=true;
@@ -1008,8 +1013,10 @@
       } else if (!prefix && op===0x99) bytes=[GET,0,...constant(31),0x75,SET,2];
       else if (!prefix && op===0x98) bytes=[GET,0,0xc1,SET,0];
       else if (op>=0xb8 && op<=0xbf) bytes=write({dst:op&7},constant(imm(width)),width);
+      else if (!prefix && op>=0xb0 && op<=0xb7) bytes=write({dst:op&7},constant(mem[pc++]),1);
       else if (op>=0x40 && op<=0x4f) {
         bytes=write({dst:op&7},[GET,op&7,...constant(op<0x48?1:-1),ADD],width);
+        if (!word && op<0x48) test="inc";
         if (!word && op>=0x48 && pc===end) {
           test="dec";
           bytes=[GET,op&7,SET,LEFT,...constant(1),SET,RIGHT,...bytes];
@@ -1077,6 +1084,10 @@
           const check=r===6 ? [GET,2] : [GET,2,GET,0,...constant(31),0x75,0x47];
           bytes=[...check,...trap,...read(rm),SET,TEMP,GET,0,GET,TEMP,r===6 ? 0x70 : 0x6f,SET,2,
             GET,0,GET,TEMP,r===6 ? 0x6e : 0x6d,SET,0];
+        } else if (!prefix && op===0xd3 && (r===4 || r===5)) {
+          bytes=write(rm,[...read(rm),GET,1,r===4 ? 0x74 : 0x76]);
+        } else if (!prefix && op===0xc1 && r===0) {
+          bytes=write(rm,[...read(rm),...constant(mem[pc++]),0x77]);
         } else if (word && op===0xc1 && r===1) {
           const n=mem[pc++]&15;
           bytes=write(rm,[...read(rm,2),...constant(n),0x76,...read(rm,2),...constant(16-n),0x74,OR],2);
@@ -1109,7 +1120,7 @@
           } else {
             const alu={0:ADD,1:OR,4:AND,5:SUB,6:XOR}[kind];
             if (!alu) return null;
-            if (kind===1 && !dest.addr) {
+            if ((kind===1 || kind===4) && !dest.addr) {
               bytes=[...write(dest,[...left,...right,alu],w),...left,SET,LEFT,...constant(0),SET,RIGHT];
               cmpWidth=w;
               test="zero";
@@ -1126,7 +1137,11 @@
     }
     if (pc!==after || ins.at(-1)?.addr!==end || ins.at(-1).jump!==start) return null;
     const topTest=!ins.at(-1).bytes.length;
-    const exitPc=topTest ? ins[1]?.jump : after;
+    // A while header can load the bound through one or more pointers
+    // before comparing. Resume past those loads only after the test ran.
+    let header=0;
+    if (topTest) while (ins[header]?.op===0x8b) header++;
+    const exitPc=topTest ? ins[header+1]?.jump : after;
     // LOOP preserves flags. Every path must run the final flag producer.
     // DEC also needs the previous carry. Only accept branches that rejoin
     // before the operands for reconstructing these flags are saved.
@@ -1135,17 +1150,32 @@
     if (topTest) {
       // A while loop can leave immediately after the header test. On a
       // budget exit resume at the body, with the comparison flags live.
-      if (ins[0].test!=="cmp" || ins[1]?.test!=="cmp" || exitPc<after || exitPc>=mem.length) return null;
-      producer=0;
+      if (ins[header]?.test!=="cmp" || ins[header+1]?.test!=="cmp" ||
+          exitPc==null || exitPc<after || exitPc>=mem.length) return null;
+      producer=header;
     } else if (counted || ins[producer]?.test==="dec") {
       const preserves=op=>(op>=0x50 && op<=0x5f) || (op>=0x88 && op<=0x8b) ||
-        [0x98,0xaa,0xab,0xc3,0xc2].includes(op);
+        [0x98,0xa4,0xa5,0xaa,0xab,0xac,0xad,0xc3,0xc2].includes(op);
       let required=producer;
       if (counted) {
         while (producer>=0 && (preserves(ins[producer].op) || ins[producer].test==="simd")) producer--;
         finalFlags=ins[producer]?.test;
-        if (ins[producer]?.jump!==null || (finalFlags!=="add" && finalFlags!=="cmp")) return null;
+        if (ins[producer]?.jump!==null) return null;
         required=producer;
+        if (finalFlags==="inc") {
+          // INC leaves CF live. Recover it from the last subtraction or
+          // keep input CF for a loop containing only moves and increments.
+          let j=producer-1;
+          while (j>=0 && (preserves(ins[j].op) || ins[j].test==="inc")) j--;
+          if (j>=0 && ins[j].jump===exitPc && ins[j].test==="cmp") j--;
+          if (j>=0 && (ins[j].test!=="cmp" || ins[j].jump!==null)) return null;
+          required=Math.max(0,j);
+          const last=ins[producer];
+          last.bytes=[...(j<0 ? [] : [GET,LEFT,GET,RIGHT,0x49,SET,ST]),
+            GET,last.op&7,SET,LEFT,...constant(1),SET,RIGHT,...last.bytes];
+          last.cmpWidth=4;
+          if (j<0) finalFlags="incKeep";
+        } else if (finalFlags!=="add" && finalFlags!=="cmp") return null;
       } else {
         let j=producer-1;
         while (j>=0 && (preserves(ins[j].op) || (ins[j].op>=0x40 && ins[j].op<=0x4f))) j--;
@@ -1155,8 +1185,28 @@
         required=j;
         finalFlags="dec";
       }
+      // Conditional tails can skip a subtraction, or select between ADD
+      // and SUB. Both paths must leave operands of the same width live.
+      let alternate=-1;
+      if (counted && (finalFlags==="add" || finalFlags==="cmp")) {
+        for (let j=producer-1;j>0;j--) {
+          const branch=ins[j], prev=ins[j-1];
+          if (branch.jump!==end) continue;
+          if (prev.test!=="cmp" || prev.jump!==null || prev.cmpWidth!==ins[producer].cmpWidth) return null;
+          if (finalFlags==="add") {
+            if (branch.bytes.length) return null;
+            prev.bytes=[...resolve(prev.bytes),...constant(0),SET,ST];
+            ins[producer].bytes=[...resolve(ins[producer].bytes),...constant(1),SET,ST];
+            finalFlags="select";
+          }
+          alternate=j;
+          break;
+        }
+      }
       for (let i=0;i<ins.length-1;i++) {
         const target=ins[i].jump;
+        if (i===alternate) continue;
+        if (counted && target===exitPc && ins[i].test==="cmp" && ins[i-1]?.test==="cmp") continue;
         if (target!==null && (i>=required || target<=ins[i].addr || target>ins[required].addr)) return null;
       }
     } else if (ins.at(-1).test!=="cmp" || ins[producer]?.test!=="cmp") return null;
@@ -1171,7 +1221,7 @@
         continue;
       }
       const to=sites.indexOf(op.jump);
-      if (to<0 || to===i || (ins[to].jump!==null && ins[to].bytes.length)) return null;
+      if (to<0 || to===i || (ins[to].jump!==null && ins[to].bytes.length && !(counted && to===ins.length-1))) return null;
       leaders.add(to);
       leaders.add(i+1);
       if (to>i) labels.add(to);
@@ -1181,7 +1231,7 @@
         else loops.push({first:to,last:i,targets:[]});
       }
     }
-    if (!floating && !vector && !mmx && ins.length<20 && !ins.some(op=>mem[op.addr]===0xe8)) return null;
+    if (!floating && !vector && !mmx && ins.length<20 && !usesES && !counted && !ins.some(op=>mem[op.addr]===0xe8)) return null;
     // A forward edge to a loop header must land outside its loop scope.
     loops.sort((a,b)=>a.last-b.last);
     // Open forward blocks inside the innermost enclosing natural loop.
@@ -1216,7 +1266,7 @@
         if (stack.length>=127) return null;
         body.push(0x04,0x40,GET,COUNT,GET,LIMIT,0x4b,...trap,
           ...constant(ins[i-1].cmpWidth*2),SET,AGAIN,0x0c,stack.length+1,0x0b);
-        if (topTest && i===1) {
+        if (topTest && i===header+1) {
           body.push(GET,COUNT,...constant(regionReserve),ADD,GET,LIMIT,0x4f,
             0x04,0x40,...constant(1),SET,AGAIN,0x0c,stack.length+1,0x0b);
         }
@@ -1241,8 +1291,8 @@
     body.push(0x0b);
     for (let i=0;i<COUNT;i++) body.push(GET,i===LIMIT ? CF : i);
     body.push(GET,COUNT);
-    if (finalFlags==="dec") body.push(GET,ST,...constant(30),0x74,OR);
-    return remember({region:true, start,end,after:exitPc,resume:topTest ? sites[2] : start,sites,codeStart:lo,code:mem.slice(lo,hi),
+    if (finalFlags==="dec" || finalFlags==="inc" || finalFlags==="select") body.push(GET,ST,...constant(30),0x74,OR);
+    return remember({region:true, start,end,after:exitPc,resume:topTest ? sites[header+2] : start,sites,codeStart:lo,code:mem.slice(lo,hi),
       module:regionModule(body,vector,mmx),vector,mmx,floating,usesES,finalFlags,cmpWidth:ins[producer].cmpWidth},emu,helpers);
   }
 
@@ -1281,9 +1331,12 @@
         retry=64;
         return 0;
       }
-      const tracked=emu.trackedCodeEnd;
+      const tracked=emu.trackedCodeEnd, pages=emu.codePageFilter;
       for (let i=1,n=log[0]>>>2;i<n;i+=2) {
-        if (log[i]<tracked) emu.invalidateBasicBlocksForWrite(log[i],4);
+        const addr=log[i];
+        if (addr<tracked && (pages[(addr>>>12)&4095] || (addr&4095)>4092)) {
+          emu.invalidateBasicBlocksForWrite(addr,4);
+        }
       }
       for (let i=0;i<8;i++) regs[i]=out[i];
       if (plan.vector) for (let i=0;i<32;i++) xmm[i]=out[13+i];
@@ -1297,9 +1350,13 @@
       }
       const a=out[LEFT]>>>0,b=out[RIGHT]>>>0;
       const width=(out[AGAIN]>>1) || plan.cmpWidth;
-      regs[9]=plan.finalFlags==="add" ? helpers.updateAddFlagsJs(regs[9],a,b,a+b,width*8) :
+      const flags=out[AGAIN]>1 ? "cmp" : plan.finalFlags==="select" ?
+        (out[COUNT]>>>30 ? "add" : "cmp") : plan.finalFlags;
+      const savedCarry=regs[9]&1;
+      regs[9]=flags==="add" || flags==="inc" || flags==="incKeep" ? helpers.updateAddFlagsJs(regs[9],a,b,a+b,width*8) :
         helpers.updateSubFlagsJs(regs[9],a,b,a-b,width*8);
-      if (plan.finalFlags==="dec") regs[9]=(regs[9]&~1)|(out[COUNT]>>>30);
+      if (flags==="dec" || flags==="inc") regs[9]=(regs[9]&~1)|(out[COUNT]>>>30);
+      if (flags==="incKeep") regs[9]=(regs[9]&~1)|savedCarry;
       regs[8]=out[AGAIN]===1 ? plan.resume : after;
       emu.lastEip=end;
       emu.wasmLoopIterations+=out[LIMIT];
@@ -1328,7 +1385,7 @@
     if (!memory || after > mem.length || start >= end || after - start > 1024) return null;
     if (!blockOnly && after + (nearBranch || mem[end] === 0xe9 ? view.getInt32(after-4,true) : view.getInt8(after-1)) !== start) return null;
     if (multiMemory && !blockOnly && !shortCounter &&
-        (end-start>=64 || mem.subarray(start,end).some(op=>op===0xe8 || op===0xf3 || op===0x0f || (op>=0xd8 && op<=0xdf)))) {
+        (end-start>=64 || mem.subarray(start,end).some(op=>op===0xac || op===0xaa || op===0xe8 || op===0xf3 || op===0x0f || (op>=0xd8 && op<=0xdf)))) {
       const nested=compileNested(emu,start,end,after,helpers);
       if (nested) return nested;
     }

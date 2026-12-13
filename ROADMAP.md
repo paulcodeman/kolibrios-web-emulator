@@ -21,6 +21,8 @@ Goal: Run KolibriOS 32-bit .kex apps in the browser using a JS x86 interpreter a
 - Split execution/runtime, core-access, host/runtime, and syscall layers out of the shell before any WASM port.
 - Keep CPU decode/execute in a single `core-*` source of truth; `emulator.js` should stay a shell/orchestration layer only.
 - Start browser sessions on the JS interpreter with automatic WebAssembly acceleration and JS fallback. Keep explicit backend selection for tests.
+- Compile nested loops with indirect bounds and check SYSPANEL startup and redraw against the JS framebuffer.
+- Read the desktop through SF_GET_IMAGE and verify EasyShot PNG capture and timed recording with guest libraries.
 - Key optimisation milestone: replaced the 170+-branch if-else opcode dispatch in `executeBasicInstruction` with a `switch (opcode)` jump table (JIT-compilable by V8), delivering ~2-5× speedup for decode-heavy workloads.
 - Track cached code at exact byte masks inside 64-byte chunks so nearby data writes do not churn decode/basic-block caches; keep direct TypedArray blits for 8/24/32-bpp hot paths.
 - Profile basic blocks and loop back edges across all guest programs. Share compiled WebAssembly modules within a page and bind instances to each process. Compare CPU state and guest library output against JS.

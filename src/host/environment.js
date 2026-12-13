@@ -992,11 +992,26 @@
         if (w <= 0 || h <= 0) {
           return false;
         }
-        const totalBytes = (w * h * 3) >>> 0;
+        const totalBytes = w * h * 3;
         const dst = dstPtr >>> 0;
         const mem = this.cpu.mem;
         if (dst >= mem.length || (dst + totalBytes) > mem.length) {
           return false;
+        }
+        this.invalidateBasicBlocksForWrite(dst, totalBytes);
+        // SF_GET_IMAGE reads screen coordinates, including other windows
+        // and the desktop exposed when the caller minimizes itself.
+        if (typeof this.getHostPixelColorAt === "function") {
+          let offset = dst;
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              const rgb = this.getHostPixelColorAt(screenX + x, screenY + y);
+              mem[offset++] = rgb;
+              mem[offset++] = rgb >>> 8;
+              mem[offset++] = rgb >>> 16;
+            }
+          }
+          return true;
         }
 
         let originX = 0;

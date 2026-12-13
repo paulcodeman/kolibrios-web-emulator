@@ -21,6 +21,7 @@
     for (let chunk = firstChunk; chunk <= lastChunk; chunk += 1) {
       let pair = masks.get(chunk);
       if (!pair) {
+        emulator.codePageFilter[(chunk >>> (12 - CODE_CACHE_CHUNK_SHIFT)) & 4095] = 1;
         pair = new Uint32Array(2);
         masks.set(chunk, pair);
       }

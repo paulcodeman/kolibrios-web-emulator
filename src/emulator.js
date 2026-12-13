@@ -3650,6 +3650,8 @@ class Emulator {
     this.decodeCache = new Map();
     this.decodeCachePageMap = new Map();
     this.codeCacheChunkMasks = new Map();
+    // Conservative page filter. Higher pages alias rather than going untracked.
+    this.codePageFilter = new Uint8Array(4096);
     this.trackedCodeEnd = 0;
     this.decodeCacheMax = 50000;
     this.decodeCacheHits = 0;
@@ -3949,6 +3951,7 @@ class Emulator {
     this.decodeCache.clear();
     this.decodeCachePageMap.clear();
     this.codeCacheChunkMasks.clear();
+    this.codePageFilter.fill(0);
     this.trackedCodeEnd = 0;
     this.decodeCacheHits = 0;
     this.decodeCacheMisses = 0;

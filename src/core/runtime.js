@@ -21,6 +21,7 @@
     for (let chunk = firstChunk; chunk <= lastChunk; chunk += 1) {
       let pair = masks.get(chunk);
       if (!pair) {
+        emulator.codePageFilter[(chunk >>> (12 - CODE_CACHE_CHUNK_SHIFT)) & 4095] = 1;
         pair = new Uint32Array(2);
         masks.set(chunk, pair);
       }
@@ -724,7 +725,20 @@
         try {
           const run = KosEmu.emu.compileIntegerLoop(this, start, end, shared);
           if (!run) return;
-          if (block) block.wasmLoop = run;
+          if (block) {
+            block.wasmLoop = run;
+            // A block decoded on the first pass can include the loop header.
+            // Split it so fall-through enters WASM on the first iteration.
+            const starts = this.basicBlockPageMap.get(start >>> CODE_CACHE_CHUNK_SHIFT);
+            if (starts) for (const key of Array.from(starts)) {
+              const prior = this.basicBlockCache.get(key);
+              if (!prior || key >= start || prior.end <= start || prior.wasmLoop) continue;
+              const index = prior.entries.findIndex(entry => entry.addr === start);
+              if (index <= 0 || prior.entries[index-1].next !== start) continue;
+              this.invalidateBasicBlock(key);
+              this.cacheBasicBlock(prior.entries.slice(0,index));
+            }
+          }
           else this.callLoopCache.set(start,run);
           this.wasmLoopCompiles++;
         } catch (error) {
@@ -2624,6 +2638,7 @@
         // Most guest writes touch the heap or stack beyond the highest
         // decoded byte. Include newly loaded library code in this bound.
         if (start >= this.trackedCodeEnd && start + size <= 0x100000000) return;
+        if ((start & 4095) + size <= 4096 && !this.codePageFilter[(start >>> 12) & 4095]) return;
         const byteCount = size >>> 0;
         if (!byteCount) {
           return;
