@@ -60,13 +60,25 @@ run in bounded WebAssembly batches, including some forward branches,
 direct calls, byte and word arithmetic, nested loops, scalar SSE operations,
 memory copies and balanced x87 expressions.
 
-Each page keeps up to 256 compiled modules in an LRU cache. Straight-line
-blocks match by instruction bytes even after relocation. Loop translations
-also require matching addresses. Each process binds the module to its
-own guest state. Reloading the page clears the cache.
+When a specialized translation does not fit, the integer IR tier decodes
+the hot block or straight-line loop into width-aware register, memory,
+arithmetic, and control-flow operations. It lowers these operations to
+WASM, joins forward branches in the region, and executes back edges with
+a bounded guest instruction budget. It returns an exact guest PC at any
+side exit. A failing memory access or a store into the running translation
+rolls back the batch before the interpreter retries. Unsupported instructions,
+system calls, and traces still use the existing paths. The current IR
+covers common 8/16/32-bit integer instructions; scalar SSE, x87, and tuned
+loops continue to use their existing specialized translators or JS.
+The demo runner reports executed IR instructions separately.
 
-The interpreter handles unsupported paths. Compilation needs WebAssembly
-and page-aligned guest memory. Tracing opcodes or registers disables batching.
+Each page keeps up to 256 immutable modules per translation cache.
+Integer IR modules use relative offsets and can be reused after relocation.
+Each process binds its own RAM and write journal. Code is checked before
+entry and cached blocks are invalidated on writes. Reloading clears the
+caches. Memory operations need page-aligned WASM-backed guest RAM;
+the register-only IR can also compile without it. Tracing opcodes or
+registers disables batching.
 WebGL2 or Canvas 2D presents changed regions. Processes without windows
 do not allocate a graphics context. WebGL2 can upload large indexed,
 grayscale and BGR(A) images in their original format. CPU reads expand
@@ -99,7 +111,8 @@ test reports compiled WASM counters for every Auto sample. Ordinary parity
 allows a JS fallback. Use `node tools/autotest-demos.js --require-wasm --repeat=3 PLASMA`
 to require compiled execution in every sample of a known hot demo. The smoke check also
 requires WASM for the bundled FIREWORK integer blocks and CROWNSCR counted
-pixel loops, then compares their guest state and frame to the JS interpreter.
+pixel loops, and requires execution through the generic IR in BCDCLK
+and 3DWAV, then compares their guest state and frame to the JS interpreter.
 
 The desktop and benchmark accept an optional `cpuMHz` query parameter
 (integer 1 to 4294, default 2400). It sets the frequency reported to all

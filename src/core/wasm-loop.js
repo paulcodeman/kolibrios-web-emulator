@@ -2132,6 +2132,356 @@
       return out[COUNT] >>> 4;
     };
   }
+  // Integer hot-region IR. Decoding/operand widths are independent of
+  // lowering and of the program that produced the hot addresses.
+  const hotAlu=["add","or",null,null,"and","sub","xor","cmp"];
+  const hotMask=(width)=>width===4 ? -1 : (1<<(width*8))-1;
+  function decodeHotInteger(mem,view,at) {
+    let pc=at;
+    const take=()=>{
+      if(pc>=mem.length) throw RangeError("truncated x86 instruction");
+      return mem[pc++];
+    };
+    const number=(bytes,signed=false)=>{
+      if(pc+bytes>mem.length) throw RangeError("truncated x86 immediate");
+      const value=bytes===1 ? (signed ? view.getInt8(pc) : mem[pc]) :
+        bytes===2 ? (signed ? view.getInt16(pc,true) : view.getUint16(pc,true)) : view.getInt32(pc,true);
+      pc+=bytes;
+      return value;
+    };
+    const reg=(index)=>({reg:index});
+    const imm=(value)=>({value});
+    const modrm=()=>{
+      const mod=take(), kind=mod>>>6, r=(mod>>>3)&7, rm=mod&7;
+      if(kind===3) return {r,rm:reg(rm)};
+      let base=rm,index=-1,scale=0,disp=0;
+      if(rm===4) {
+        const sib=take();
+        base=sib&7;
+        index=(sib>>>3)&7;
+        if(index===4) index=-1;
+        scale=sib>>>6;
+      }
+      if(kind===0 && base===5) {base=-1;disp=number(4);}
+      if(kind===1) disp=number(1,true);
+      if(kind===2) disp=number(4);
+      return {r,rm:{address:{base,index,scale,disp}}};
+    };
+    try {
+      let opcode=take(),width=4;
+      if(opcode===0x66) {width=2;opcode=take();}
+      const emit=(kind,dst=null,src=null,extra={})=>({at,next:pc,width,kind,dst,src,...extra});
+      if(opcode===0x90) return emit("nop");
+      if(opcode>=0xb0&&opcode<=0xbf) {
+        if(opcode<0xb8) width=1;
+        return emit("mov",reg(opcode&7),imm(number(width)));
+      }
+      if(opcode>=0x40&&opcode<=0x4f) return emit(opcode<0x48?"inc":"dec",reg(opcode&7),imm(1));
+      if(opcode>=0x88&&opcode<=0x8b) {
+        if(!(opcode&1)) width=1;
+        const {r,rm}=modrm();
+        return opcode&2 ? emit("mov",reg(r),rm) : emit("mov",rm,reg(r));
+      }
+      if(opcode===0x8d) {
+        const {r,rm}=modrm();
+        return rm.address ? emit("lea",reg(r),rm) : null;
+      }
+      if(opcode>=0xa0&&opcode<=0xa3) {
+        if(!(opcode&1)) width=1;
+        const ptr={address:{base:-1,index:-1,scale:0,disp:number(4)}};
+        return opcode&2 ? emit("mov",ptr,reg(0)) : emit("mov",reg(0),ptr);
+      }
+      if(opcode===0xc6||opcode===0xc7) {
+        if(opcode===0xc6) width=1;
+        const {r,rm}=modrm();
+        return r===0 ? emit("mov",rm,imm(number(width))) : null;
+      }
+      if(opcode===0x84||opcode===0x85) {
+        if(opcode===0x84) width=1;
+        const {r,rm}=modrm();
+        return emit("test",rm,reg(r));
+      }
+      if(opcode===0xa8||opcode===0xa9) {
+        if(opcode===0xa8) width=1;
+        return emit("test",reg(0),imm(number(width)));
+      }
+      if([0xc0,0xc1,0xd0,0xd1].includes(opcode)) {
+        if(!(opcode&1)) width=1;
+        const {r,rm}=modrm();
+        const kind={4:"shl",5:"shr",7:"sar"}[r],count=opcode>=0xd0 ? 1 : take()&31;
+        return kind && count>0 && count<width*8 ? emit(kind,rm,imm(count),{count}) : null;
+      }
+      if([0x80,0x81,0x83,0xfe,0xff].includes(opcode)) {
+        if(opcode===0x80||opcode===0xfe) width=1;
+        const {r,rm}=modrm();
+        if(opcode===0xfe||opcode===0xff) return r<2 ? emit(r===0?"inc":"dec",rm,imm(1)) : null;
+        const value=number(opcode===0x83 ? 1 : width,opcode===0x83);
+        const kind=hotAlu[r] || (value===0 ? (r===2 ? "adc0" : r===3 ? "sbb0" : null) : null);
+        return kind ? emit(kind,rm,imm(value)) : null;
+      }
+      if(opcode<0x40 && (opcode&7)<=5) {
+        const kind=hotAlu[opcode>>>3];
+        if(!kind) return null;
+        if(!(opcode&1)) width=1;
+        if(opcode&4) return emit(kind,reg(0),imm(number(width)));
+        const {r,rm}=modrm();
+        return opcode&2 ? emit(kind,reg(r),rm) : emit(kind,rm,reg(r));
+      }
+      function jump(cc,bytes) {
+        const rel=number(bytes,true);
+        return emit("jump",null,null,{cc,target:(pc+rel)>>>0});
+      }
+      // A word operand override on a near jump changes the target width.
+      if(width===4 && opcode>=0x70&&opcode<=0x7f) return jump(opcode&15,1);
+      if(width===4 && (opcode===0xeb||opcode===0xe9)) return jump(-1,opcode===0xeb ? 1 : 4);
+      if(opcode===0x0f) {
+        const op2=take();
+        if(width===4 && op2>=0x80&&op2<=0x8f) return jump(op2&15,4);
+        if([0xb6,0xb7,0xbe,0xbf].includes(op2)) {
+          const {r,rm}=modrm(),sourceWidth=(op2&1)+1;
+          // A word-to-word sign/zero extension has no useful lowering here.
+          if(width===2 && sourceWidth===2) return null;
+          return emit("extend",reg(r),rm,{sourceWidth,signed:op2>=0xbe});
+        }
+      }
+      return null;
+    } catch (error) {
+      if(error instanceof RangeError) return null;
+      throw error;
+    }
+  }
+
+  const hotNoFlags=new Set(["nop","mov","extend","lea","jump"]);
+  const hotNoWrite=new Set(["cmp","test"]);
+  const hotLogic=new Set(["and","or","xor","test"]);
+  const hotShift=new Set(["shl","shr","sar"]);
+  const hotCarry=new Set(["adc0","sbb0"]);
+  const hotArith=0x8d5;
+  const hotFlagReads=[0x800,0x800,1,1,0x40,0x40,0x41,0x41,0x80,0x80,4,4,0x880,0x880,0x8c0,0x8c0];
+  const hotFlagsWritten=op=>hotNoFlags.has(op) ? 0 : (hotLogic.has(op) || hotShift.has(op)) ? hotArith&~0x10 :
+    op==="inc" || op==="dec" ? hotArith&~1 : hotArith;
+  const hotOperators={add:ADD,sub:SUB,inc:ADD,dec:SUB,cmp:SUB,and:AND,or:OR,xor:XOR,test:AND,
+    shl:0x74,shr:0x76,sar:0x75,adc0:ADD,sbb0:SUB};
+  const H_FLAGS=8,H_LIMIT=9,H_A=10,H_B=11,H_R=12,H_PC=13,H_COUNT=14,H_LAST=15,H_TRIPS=16;
+  function hotFlags(op,width,needed,count) {
+    if(!needed) return [];
+    const sign=width*8-1;
+    const bit=(r,k)=>[GET,r,...constant(k),0x76,...constant(1),AND];
+    const parts=[[GET,H_FLAGS,...constant(~needed),AND]];
+    const signResult=bit(H_R,sign);
+    if(needed&0x80) parts.push([...signResult,...constant(7),0x74]);
+    if(needed&0x40) parts.push([GET,H_R,0x45,...constant(6),0x74]);
+    if(needed&4) parts.push([GET,H_R,...constant(255),AND,0x69,...constant(1),AND,0x45,...constant(2),0x74]);
+    if(hotShift.has(op)) {
+      const carry=bit(H_A,op==="shl" ? width*8-count : count-1);
+      if(needed&1) parts.push(carry);
+      if((needed&0x800) && count===1 && op!=="sar") parts.push([
+        ...(op==="shl" ? [...signResult,...carry,XOR] : bit(H_A,sign)),...constant(11),0x74
+      ]);
+    } else if(!hotLogic.has(op)) {
+      const subtract=op==="sub"||op==="cmp"||op==="dec"||op==="sbb0";
+      if(needed&1) parts.push(subtract ? [GET,H_A,GET,H_B,0x49] : [GET,H_R,GET,H_A,0x49]);
+      if(needed&0x10) parts.push([GET,H_A,GET,H_B,XOR,GET,H_R,XOR,...constant(0x10),AND]);
+      if(needed&0x800) parts.push([GET,H_A,GET,H_B,XOR,...(subtract?[]:[...constant(-1),XOR]),
+        GET,H_A,GET,H_R,XOR,AND,...constant(sign),0x76,...constant(1),AND,...constant(11),0x74]);
+    }
+    return [...parts[0],...parts.slice(1).flatMap(p=>[...p,OR]),SET,H_FLAGS];
+  }
+
+  function hotCondition(cc) {
+    if(cc<0) return constant(1);
+    const flag=(mask)=>[GET,H_FLAGS,...constant(mask),AND];
+    const unequalSign=[GET,H_FLAGS,GET,H_FLAGS,...constant(4),0x76,XOR,...constant(0x80),AND,0x45,0x45];
+    const cond=[flag(0x800),flag(1),flag(0x40),flag(0x41),flag(0x80),flag(4),unequalSign,
+      [...unequalSign,...flag(0x40),OR]][cc>>>1];
+    return cc&1 ? [...cond,0x45] : cond;
+  }
+
+  function buildHotModule(ops,start,loop) {
+    const body=[0x02,0x40,0x03,0x40]; // exit block and budgeted loop
+    const emit=(...bytes)=>body.push(...bytes);
+    const starts=new Set(ops.map(op=>op.at));
+    const forward=[...new Set(ops.filter(op=>op.kind==="jump" && op.target>op.at &&
+      starts.has(op.target)).map(op=>op.target))].sort((a,b)=>a-b);
+    // Forward joins are nested blocks, one per target, closed from the
+    // earliest target onward. Other direct edges leave with an exact PC.
+    for(const target of forward) emit(0x02,0x40);
+    let joined=0;
+    const narrow=(value,width)=>width===4 ? value : [...value,...constant(hotMask(width)),AND];
+    const addr=({base,index,scale,disp})=>[...(base<0 ? constant(disp) :
+      [...constant(disp),GET,base,ADD]),...(index<0 ? [] : [GET,index,...constant(scale),0x74,ADD])];
+    const shift=(reg,width)=>width===1 && reg>=4 ? 8 : 0;
+    const read=(op,width)=>{
+      if(op.value!==undefined) return constant(op.value&hotMask(width));
+      if(op.address) return [...addr(op.address),width===1 ? 0x2d : width===2 ? 0x2f : 0x28,0,0];
+      const n=shift(op.reg,width);
+      return narrow([GET,width===1 ? op.reg&3 : op.reg,...(n ? [...constant(n),0x76] : [])],width);
+    };
+    function put(op,width,value) {
+      if(op.address) return [...addr(op.address),...constant(width),...value,CALL,0];
+      if(width===4) return [...value,SET,op.reg];
+      const n=shift(op.reg,width), r=width===1 ? op.reg&3 : op.reg;
+      return [GET,r,...constant(~(hotMask(width)<<n)),AND,...narrow(value,width),
+        ...(n ? [...constant(n),0x74] : []),OR,SET,r];
+    }
+    // A full x86 flag word is live at every exit; flags overwritten in
+    // the same straight-line segment need not be materialized.
+    const live=new Uint32Array(ops.length);
+    let needed=hotArith;
+    for(let i=ops.length-1;i>=0;i--){
+      const op=ops[i], written=hotFlagsWritten(op.kind);
+      if(op.kind==="jump") needed=hotArith|(hotFlagReads[op.cc]||0);
+      live[i]=written&needed;
+      needed&=~written;
+      if(hotCarry.has(op.kind)) needed|=1;
+    }
+    for(let i=0;i<ops.length;i++) {
+      const op=ops[i],{kind,dst,src,width}=op;
+      if(forward[joined]===op.at) {emit(0x0b);joined++;}
+      emit(GET,H_COUNT,...constant(1),ADD,SET,H_COUNT,...constant(op.at-start),SET,H_LAST);
+      if(kind==="jump") {
+        if(loop && i===ops.length-1) emit(GET,H_TRIPS,...constant(1),ADD,SET,H_TRIPS);
+        const join=op.target>op.at ? forward.indexOf(op.target,joined) : -1;
+        const remaining=forward.length-joined;
+        emit(...hotCondition(op.cc),0x04,0x40);
+        if(join>=0) emit(0x0c,join-joined+1);
+        else {
+          emit(...constant(op.target-start),SET,H_PC);
+          if(loop && op.target===start) {
+            emit(GET,H_LIMIT,...constant(1),SUB,0x22,H_LIMIT,0x0d,remaining+1);
+          }
+          emit(0x0c,remaining+2); // return at a precise branch target
+        }
+        emit(0x0b);
+      } else if(kind==="mov") emit(...put(dst,width,read(src,width)));
+      else if(kind==="lea") emit(...put(dst,width,addr(src.address)));
+      else if(kind==="extend") {
+        emit(...put(dst,width,[...read(src,op.sourceWidth),
+          ...(op.signed ? [op.sourceWidth===1 ? 0xc0 : 0xc1] : [])]));
+      } else if(kind!=="nop") {
+        const right=hotCarry.has(kind) ? [GET,H_FLAGS,...constant(1),AND] : read(src,width);
+        const sign=kind==="sar" && width!==4 ? [width===1 ? 0xc0 : 0xc1] : [];
+        emit(...read(dst,width),SET,H_A,...right,SET,H_B,
+          ...narrow([GET,H_A,...sign,GET,H_B,hotOperators[kind]],width),SET,H_R);
+        if(!hotNoWrite.has(kind)) emit(...put(dst,width,[GET,H_R]));
+        emit(...hotFlags(kind,width,live[i],op.count));
+      }
+    }
+    emit(...constant(ops.at(-1).next-start),SET,H_PC,0x0b,0x0b);
+    for(let i=0;i<=H_FLAGS;i++) emit(GET,i);
+    emit(GET,H_PC,GET,H_COUNT,GET,H_LAST,GET,H_TRIPS,0x0b);
+    const types=[2,...signature([I,I,I],[]),...signature(ints(10),ints(13))];
+    const imports=[2,0,1,109,2,0,0,0,1,48,0,0]; // memory m and journal write 0
+    const locals=[1,7,I,...body];
+    return new WebAssembly.Module(new Uint8Array([
+      0,97,115,109,1,0,0,0,
+      1,...sized(types),2,...sized(imports),3,2,1,1,
+      7,7,1,3,114,117,110,0,1,10,...sized([1,...sized(locals)])
+    ]));
+  }
+
+  const hotModules=new Map();
+  let hotEmptyMemory;
+  function compileHotInteger(emu,start,end,entries=null) {
+    const {mem,view}=emu.cpu;
+    let memory=memories.get(mem);
+    if(start>=end || end-start>384) return null;
+    const ops=[];
+    let pc=start;
+    if(entries) {
+      for(const entry of entries.slice(0,40)) {
+        if(entry.addr!==pc) break;
+        const op=decodeHotInteger(mem,view,pc);
+        if(!op || op.next!==entry.next || op.kind==="jump") break;
+        ops.push(op);
+        pc=op.next;
+      }
+      // The decoder cache stops before a terminator. Translate a direct
+      // branch after a complete cached span, but not after a cut prefix.
+      if(pc===end) {
+        const branch=decodeHotInteger(mem,view,pc);
+        if(branch?.kind==="jump") {ops.push(branch);pc=branch.next;}
+      }
+    } else {
+      while(pc<=end && ops.length<40) {
+        const op=decodeHotInteger(mem,view,pc);
+        if(!op) return null;
+        ops.push(op);
+        pc=op.next;
+      }
+      if(ops.at(-1)?.at!==end || ops.at(-1)?.kind!=="jump" || ops.at(-1)?.target!==start) return null;
+    }
+    if(ops.length<3) return null;
+    // Register-only code (including effective address arithmetic) needs
+    // no guest-memory import, so it also works after non-WASM heap growth.
+    if(!memory) {
+      if(ops.some(op=>op.kind!=="lea" && (op.dst?.address || op.src?.address))) return null;
+      if(!hotEmptyMemory) hotEmptyMemory=new WebAssembly.Memory({initial:0,maximum:0});
+      memory=hotEmptyMemory;
+    }
+    const code=mem.slice(start,pc),sites=ops.map(op=>op.at);
+    const key=(entries?"b":"l")+blockKey(code,0,code.length);
+    let module=hotModules.get(key);
+    if(!module) {
+      module=buildHotModule(ops,start,!entries);
+      if(hotModules.size>=256) hotModules.delete(hotModules.keys().next().value);
+      hotModules.set(key,module);
+    } else {
+      hotModules.delete(key);
+      hotModules.set(key,module);
+      emu.wasmCacheHits++;
+    }
+    const capacity=ops.filter(op=>op.dst?.address && op.kind!=="lea" && !hotNoWrite.has(op.kind)).length*(entries?1:128);
+    const journal=new Uint32Array(capacity*3),trap={};
+    let used=0,cooldown=0;
+    function write(addr,width,value) {
+      addr>>>=0;
+      if(addr+width>mem.length || (addr<pc && addr+width>start) || used===journal.length) throw trap;
+      journal[used++]=addr;
+      journal[used++]=width;
+      journal[used++]=width===1 ? mem[addr] : width===2 ? view.getUint16(addr,true) : view.getUint32(addr,true);
+      put(addr,width,value);
+    }
+    function put(addr,width,value) {
+      if(width===1) mem[addr]=value;
+      else if(width===2) view.setUint16(addr,value,true);
+      else view.setUint32(addr,value,true);
+    }
+    const run=new WebAssembly.Instance(module,{"":{m:memory,0:write}}).exports.run;
+    return function executeHotIR(budget) {
+      const {regs}=emu.cpu;
+      const limit=Math.min(entries?1:128,Math.floor(budget/ops.length));
+      if(!limit || emu.cpu.mem!==mem || regs[8]!==start || emu.segOverride || emu.addrSizeOverride===16 ||
+          emu.traceOpcodes || emu.traceRegs) return 0;
+      if(cooldown) {cooldown--;return 0;}
+      for(let i=0;i<code.length;i++) if(mem[start+i]!==code[i]) return 0;
+      for(const site of sites) if(emu.syscallSiteSet.has(site)||emu.hostCallStubs?.has(site)) return 0;
+      used=0;
+      let out;
+      try {
+        out=run(regs[0],regs[1],regs[2],regs[3],regs[4],regs[5],regs[6],regs[7],regs[9],limit);
+      } catch(error) {
+        while(used) {
+          used-=3;
+          put(journal[used],journal[used+1],journal[used+2]);
+        }
+        if(error!==trap && !(error instanceof WebAssembly.RuntimeError)) throw error;
+        cooldown=32;
+        return 0;
+      }
+      for(let i=0;i<used;i+=3) emu.invalidateBasicBlocksForWrite(journal[i],journal[i+1]);
+      for(let i=0;i<8;i++) regs[i]=out[i];
+      regs[9]=out[8];
+      regs[8]=(start+out[9])>>>0;
+      emu.lastEip=(start+out[11])>>>0;
+      emu.wasmIrInstructions+=out[10];
+      if(entries) emu.wasmBlockRuns++;
+      else emu.wasmLoopIterations+=out[12];
+      return out[10];
+    };
+  }
+  globalThis.KosEmu.emu.compileHotInteger = compileHotInteger;
+
   globalThis.KosEmu.emu.reuseWasmCode = reuse;
   globalThis.KosEmu.emu.compileIntegerLoop = compileIntegerLoop;
   globalThis.KosEmu.emu.compileWasmLoop = compile;

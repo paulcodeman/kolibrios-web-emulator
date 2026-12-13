@@ -3678,6 +3678,7 @@ class Emulator {
     this.basicBlockHits = 0;
     this.basicBlockMisses = 0;
     this.wasmLoopIterations = 0;
+    this.wasmIrInstructions = 0;
     this.bulkFillIterations = 0;
     this.wasmLoopCompiles = 0;
     this.wasmBlockCompiles = 0;
@@ -3969,6 +3970,7 @@ class Emulator {
     this.basicBlockHits = 0;
     this.basicBlockMisses = 0;
     this.wasmLoopIterations = 0;
+    this.wasmIrInstructions = 0;
     this.bulkFillIterations = 0;
     this.wasmLoopCompiles = 0;
     this.wasmBlockCompiles = 0;

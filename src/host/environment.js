@@ -2554,9 +2554,10 @@
         }
         const nextMem = this.allocateGuestMemory(nextSize);
         nextMem.set(this.cpu.mem);
-        if (this.wasmLoopCompiles) {
+        if (this.wasmLoopCompiles || this.wasmBlockCompiles) {
           this.clearBasicBlockCache();
           this.wasmLoopCompiles = 0;
+          this.wasmBlockCompiles = 0;
         }
         this._lastMemBlock = null;
         this._memBlockCache.fill(null);

@@ -723,7 +723,8 @@
               this.noteBasicBlockHotness(start)!==64) return;
         } else if (block.wasmLoop || block.integerWarmup <= 0 || --block.integerWarmup !== 0) return;
         try {
-          const run = KosEmu.emu.compileIntegerLoop(this, start, end, shared);
+          const run = KosEmu.emu.compileIntegerLoop(this, start, end, shared) ||
+            KosEmu.emu.compileHotInteger?.(this,start,end);
           if (!run) return;
           if (block) {
             block.wasmLoop = run;
@@ -965,7 +966,8 @@
           }
           if (hits === block.blockThreshold && !block.wasmLoop && !block.wasmBlock && this.wasmBlockCompiles < 64) {
             try {
-              block.wasmBlock = KosEmu.emu.compileIntegerLoop(this, block.start, block.end, shared, block.entries);
+              block.wasmBlock = KosEmu.emu.compileIntegerLoop(this, block.start, block.end, shared, block.entries) ||
+                KosEmu.emu.compileHotInteger?.(this,block.start,block.end,block.entries);
               if (block.wasmBlock) this.wasmBlockCompiles++;
             } catch (error) {
               this.log("WASM block skipped. " + error);

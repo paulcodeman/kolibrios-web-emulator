@@ -26,6 +26,12 @@ async function draw(page,pid,from,to) {
     const rect=p.shellEl.getBoundingClientRect();
     const [x0,y0]=from, [x1,y1]=to;
     const present=e.surface.present, mouse=e.setMouseState;
+    const expectedY=x=>Math.round(y0+(y1-y0)*(x-x0)/(x1-x0));
+    const wasBlack=new Set();
+    for(let x=x0;x<=x1;x++) for(let y=expectedY(x)-1;y<=expectedY(x)+1;y++){
+      const index=y*e.surface.width+x;
+      if((e.surface.buffer32[index]&0xffffff)===0) wasBlack.add(index);
+    }
     const stats=window.__stroke={click:null,first:null,end:null,lastMove:null,pixels:0,loops:e.wasmLoopIterations};
     e.setMouseState=function(x,y,held,inside,pressed,released,...rest){
       if(pressed && x===x0 && y===y0) stats.click=performance.now();
@@ -37,9 +43,10 @@ async function draw(page,pid,from,to) {
       if(stats.click===null || stats.end!==null) return result;
       let pixels=0;
       for(let x=x0;x<=x1;x++){
-        const expected=Math.round(y0+(y1-y0)*(x-x0)/(x1-x0));
+        const expected=expectedY(x);
         for(let y=expected-1;y<=expected+1;y++){
-          if((this.buffer32[y*this.width+x]&0xffffff)===0) {pixels++;break;}
+          const index=y*this.width+x;
+          if(!wasBlack.has(index) && (this.buffer32[index]&0xffffff)===0) {pixels++;break;}
         }
       }
       stats.pixels=pixels;
