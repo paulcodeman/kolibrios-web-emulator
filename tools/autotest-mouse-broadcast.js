@@ -32,7 +32,8 @@ function freezeProcess(process) {
 
 function resetMouseEvents(process, mask) {
   const emulator = process.emulator;
-  emulator.eventQueue.length = 0;
+  emulator.queuedEventBits = 0;
+  emulator.mouseEventBuffer.length = 0;
   emulator.mouseEventFlags = 0;
   emulator.mouseScrollX = 0;
   emulator.mouseScrollY = 0;

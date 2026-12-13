@@ -1,0 +1,95 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+const { chromium } = require("playwright");
+
+const root = path.resolve(process.env.KOS_STATIC_ROOT || path.join(__dirname, ".."));
+const mime = {".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".css": "text/css"};
+const initial = [
+  "int main() {", "    int alpha = 123456789;", "    int beta = 987654321;", "    return alpha - beta;", "}", ""
+].join("\r\n");
+const cases = [
+  {name: "forward", from: [16, 1], to: [25, 1], expected: initial.replace("123456789", "z")},
+  {name: "reverse", from: [25, 1], to: [16, 1], expected: initial.replace("123456789", "z")},
+  {name: "multiline", from: [16, 1], to: [15, 2], expected: initial.replace("123456789;\r\n    int beta = ", "z")},
+  {name: "outside window", from: [16, 1], to: [0, 1], outside: true, expected: initial.replace("123456789;", "z")}
+];
+
+function serve(req, res) {
+  const relative = new URL(req.url, "http://localhost").pathname;
+  const file = path.resolve(root, "." + decodeURIComponent(relative));
+  if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    res.writeHead(404).end();
+    return;
+  }
+  res.setHeader("Content-Type", mime[path.extname(file)] || "application/octet-stream");
+  fs.createReadStream(file).pipe(res);
+}
+
+async function testSelection(page, scenario) {
+  const info = await page.evaluate(async ({initial, file}) => {
+    const app = window.__app;
+    const created = app.browserFsRoot.mutationProvider("create-file", file, {data: new TextEncoder().encode(initial)});
+    if (created.errorCode !== 0) throw new Error(`Fixture could not create ${file}`);
+    const process = await app.sessionManager.launchPathAsync("/sys/DEVELOP/CEDIT", {activate: true, processArgs: file});
+    return process.pid;
+  }, {initial, file: "/tmp0/1/selection.c"});
+  await page.waitForFunction(pid => {
+    const p = window.__app.sessionManager.processByPid.get(pid);
+    return p?.displayReady && p.emulator.windowTitle?.includes("selection.c") && p.emulator.buttons.length > 20;
+  }, info, {timeout: 20000});
+  await page.waitForTimeout(1000);
+  const box = await page.evaluate(pid => {
+    const r = window.__app.sessionManager.processByPid.get(pid).shellEl.getBoundingClientRect();
+    return {x:r.x, y:r.y, width:r.width, height:r.height};
+  }, info);
+  // Bundled CEdit's default monospace grid: (26,116) at the first character,
+  // then 8 px per column and 18 px per row, relative to its whole window.
+  const point = ([col,row]) => [box.x + 26 + 8 * col, box.y + 116 + 18 * row];
+  const target = point(scenario.to);
+  if (scenario.outside) target[0] = box.x + box.width + 40;
+  await page.mouse.move(...point(scenario.from));
+  await page.mouse.down();
+  // CEdit deliberately waits ten centiseconds before extending a selection.
+  await page.waitForTimeout(140);
+  await page.mouse.move(...target, {steps: 10});
+  await page.waitForTimeout(100);
+  await page.mouse.up();
+  await page.waitForTimeout(350);
+  await page.keyboard.press("z");
+  await page.waitForTimeout(400);
+  // Use CEdit's toolbar Save button, not a browser/guest clipboard shortcut.
+  await page.mouse.click(box.x + 84, box.y + 62);
+  await page.waitForFunction(initial => {
+    const saved = new TextDecoder().decode(window.__app.browserFsRoot.fileProvider("/tmp0/1/selection.c"));
+    return saved !== initial;
+  }, initial, {timeout: 8000});
+  const saved = await page.evaluate(() => new TextDecoder().decode(window.__app.browserFsRoot.fileProvider("/tmp0/1/selection.c")));
+  assert.equal(saved, scenario.expected, scenario.name);
+  console.log(`PASS CEdit ${scenario.name} drag replaced exactly the selected text`);
+  await page.evaluate(pid => window.__app.sessionManager.processByPid.get(pid)?.stop("stopped"), info);
+}
+
+async function main() {
+  const server = http.createServer(serve);
+  let browser;
+  try {
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    browser = await chromium.launch({executablePath: process.env.KOS_CHROMIUM || undefined, args: ["--no-sandbox", "--enable-unsafe-swiftshader"]});
+    const page = await browser.newPage({viewport: {width: 1100, height: 800}});
+    await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await page.goto(origin + "/launcher.html");
+    await page.waitForFunction(() => window.__app?.sessionManager?.processes
+      ?.some(p => p.displayReady && p.displayPath?.toUpperCase() === "/SYS/@TASKBAR"), null, {timeout: 25000});
+    for (const test of cases) await testSelection(page, test);
+  } finally {
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

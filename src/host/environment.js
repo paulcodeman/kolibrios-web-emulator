@@ -537,18 +537,13 @@
           (wheelY ? (1 << 15) : 0) |
           (wheelX ? (1 << 23) : 0);
         let buttonEventQueued = false;
-        if (pressMask) {
-          this.mouseEventFlags |= ((pressMask & 0x1f) << 8) >>> 0;
-        }
-        if (releaseMask) {
-          this.mouseEventFlags |= ((releaseMask & 0x1f) << 16) >>> 0;
-        }
+        // A new native mouse packet replaces the previous button flags.
+        // Buffered events restore their own packet when the guest dequeues them.
+        this.mouseEventFlags = eventFlags >>> 0;
         if (wheelY) {
-          this.mouseEventFlags |= 1 << 15;
           this.mouseScrollY = ((this.mouseScrollY | 0) + (wheelY | 0)) | 0;
         }
         if (wheelX) {
-          this.mouseEventFlags |= 1 << 23;
           this.mouseScrollX = ((this.mouseScrollX | 0) + (wheelX | 0)) | 0;
         }
         if (pressMask) {

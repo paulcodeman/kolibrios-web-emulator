@@ -4252,7 +4252,7 @@
           case 3: {
             const value = (this.mouseButtons & 0x1f) | (this.mouseEventFlags >>> 0);
             this.writeReg(REG.EAX, value >>> 0);
-            this.mouseEventFlags = 0;
+            // KolibriOS exposes the current mouse packet on every read.
             return;
           }
           case 4: {

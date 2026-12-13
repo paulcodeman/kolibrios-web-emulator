@@ -2,29 +2,21 @@ const fs = require("fs");
 const path = require("path");
 const { loadKosRuntime } = require("./ui-harness");
 
-const defaultPath = path.resolve(
-  __dirname,
-  "../../upstream-kolibrios/programs/demos/bcdclk/trunk/bcdclk.kex"
-);
-
-const target = process.argv[2] ? path.resolve(process.argv[2]) : defaultPath;
-if (!fs.existsSync(target)) {
-  console.error("Mouse event buffer test image not found.");
-  console.error("Usage: node tools/autotest-mouse-event-buffer.js <path-to-kex>");
-  console.error(`Default path tried: ${defaultPath}`);
-  process.exit(1);
-}
-
-const { Emulator, parseKex, createHeadlessSurface } = loadKosRuntime();
+const runtime = loadKosRuntime();
+const { Emulator, parseKex, createHeadlessSurface } = runtime;
+require("../assets_kolibrios/builtin-root-data.js");
+const imageName = process.argv[2] ? path.basename(process.argv[2]) : "BCDCLK";
+const data = process.argv[2]
+  ? fs.readFileSync(process.argv[2])
+  : Buffer.from(runtime.assets.builtinKolibriRoot.files.find(file => file.path === "/DEMOS/BCDCLK").base64, "base64");
 
 const REG = {
   EAX: 0,
   EBX: 3
 };
 
-const data = fs.readFileSync(target);
 const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
-const image = parseKex(buffer, path.basename(target));
+const image = parseKex(buffer, imageName);
 const surface = createHeadlessSurface(800, 600);
 const emulator = new Emulator(surface, () => {});
 
@@ -58,7 +50,7 @@ function readMouse(sub) {
 }
 
 function clearMouseState() {
-  emulator.eventQueue.length = 0;
+  emulator.queuedEventBits = 0;
   emulator.mouseButtons = 0;
   emulator.mouseEventFlags = 0;
   emulator.mouseScrollX = 0;
@@ -88,6 +80,8 @@ try {
   assertEq(readMouse(1), ((10 << 16) | 10) >>> 0, "first mouse position should preserve the press point");
   assertEq(readMouse(2), 1, "first mouse state should keep left button pressed");
   assertEq(readMouse(3), 0x00000101, "first mouse state should expose left press flags");
+  assertEq(readMouse(3), 0x00000101, "inspecting a press twice must not consume it");
+  assertEq(readMouse(2), 1, "extended reads should leave the held button unchanged");
 
   assertEq(checkEvent(), 6, "mouse move should stay queued after press");
   assertEq(readMouse(1), ((30 << 16) | 10) >>> 0, "second mouse position should preserve the move point");
@@ -98,8 +92,19 @@ try {
   assertEq(readMouse(1), ((30 << 16) | 10) >>> 0, "third mouse position should preserve the release point");
   assertEq(readMouse(2), 0, "third mouse state should release the left button");
   assertEq(readMouse(3), 0x00010000, "third mouse state should expose left release flags");
+  assertEq(readMouse(3), 0x00010000, "inspecting a release twice must not consume it");
 
   assertEq(checkEvent(), 0, "mouse queue should drain after buffered sequence");
+  clearMouseState();
+  emulator.eventMask = 0x07;
+  emulator.setMouseState(30, 10, 1, true, 1, 0, 0, 0, false, 30, 10);
+  assertEq(readMouse(3), 0x00000101, "first poll should return the press packet");
+  assertEq(readMouse(3), 0x00000101, "polling without an event must not consume the packet");
+  emulator.setMouseState(40, 10, 1, true, 0, 0, 0, 0, true, 40, 10);
+  assertEq(readMouse(3), 1, "new movement replaces the old press flag even without notification");
+  emulator.setMouseState(40, 10, 0, true, 0, 1, 0, 0, false, 40, 10);
+  assertEq(readMouse(3), 0x00010000, "a release replaces the previous held packet");
+  assertEq(checkEvent(), 0, "masked mouse packets must not create guest events");
 
   console.log("Autotest OK: buffered mouse events preserve press, move, and release ordering.");
   process.exit(0);
