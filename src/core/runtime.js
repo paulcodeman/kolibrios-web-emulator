@@ -966,8 +966,12 @@
           }
           if (hits === block.blockThreshold && !block.wasmLoop && !block.wasmBlock && this.wasmBlockCompiles < 64) {
             try {
+              // A single call must amortize code guards and the JS/WASM
+              // boundary. Short generic prefixes can cost more than the
+              // cached JS hot path; loop batches use a separate threshold.
+              const MIN_GENERIC_BLOCK_OPS = 8;
               block.wasmBlock = KosEmu.emu.compileIntegerLoop(this, block.start, block.end, shared, block.entries) ||
-                KosEmu.emu.compileHotInteger?.(this,block.start,block.end,block.entries);
+                KosEmu.emu.compileHotInteger?.(this, block.start, block.end, block.entries, MIN_GENERIC_BLOCK_OPS);
               if (block.wasmBlock) this.wasmBlockCompiles++;
             } catch (error) {
               this.log("WASM block skipped. " + error);

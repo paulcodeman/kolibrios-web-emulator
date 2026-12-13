@@ -15,5 +15,5 @@ node tools/autotest-x86-hot-ir.js
 node tools/autotest-demos.js --require-wasm --repeat=3 PLASMA
 node tools/autotest-demos.js --require-wasm FIREWORK
 node tools/autotest-demos.js --3d --require-wasm CROWNSCR
-node tools/autotest-demos.js --require-ir BCDCLK
-node tools/autotest-demos.js --3d --require-ir 3DWAV
+node tools/autotest-demos.js --require-ir MOVBACK
+node tools/autotest-demos.js --3d 3DWAV

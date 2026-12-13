@@ -70,6 +70,9 @@ rolls back the batch before the interpreter retries. Unsupported instructions,
 system calls, and traces still use the existing paths. The current IR
 covers common 8/16/32-bit integer instructions; scalar SSE, x87, and tuned
 loops continue to use their existing specialized translators or JS.
+Straight-line generic translations need at least eight decoded instructions
+to amortize the JS/WASM boundary. Shorter prefixes stay on the existing
+JS path; loop batches and specialized translators are not affected.
 The demo runner reports executed IR instructions separately.
 
 Each page keeps up to 256 immutable modules per translation cache.
@@ -111,8 +114,8 @@ test reports compiled WASM counters for every Auto sample. Ordinary parity
 allows a JS fallback. Use `node tools/autotest-demos.js --require-wasm --repeat=3 PLASMA`
 to require compiled execution in every sample of a known hot demo. The smoke check also
 requires WASM for the bundled FIREWORK integer blocks and CROWNSCR counted
-pixel loops, and requires execution through the generic IR in BCDCLK
-and 3DWAV, then compares their guest state and frame to the JS interpreter.
+pixel loops, and requires execution through the generic IR in MOVBACK.
+It also checks 3DWAV parity with the JS interpreter.
 
 The desktop and benchmark accept an optional `cpuMHz` query parameter
 (integer 1 to 4294, default 2400). It sets the frequency reported to all

@@ -2382,7 +2382,7 @@
 
   const hotModules=new Map();
   let hotEmptyMemory;
-  function compileHotInteger(emu,start,end,entries=null) {
+  function compileHotInteger(emu,start,end,entries=null,minBlockOps=3) {
     const {mem,view}=emu.cpu;
     let memory=memories.get(mem);
     if(start>=end || end-start>384) return null;
@@ -2411,7 +2411,7 @@
       }
       if(ops.at(-1)?.at!==end || ops.at(-1)?.kind!=="jump" || ops.at(-1)?.target!==start) return null;
     }
-    if(ops.length<3) return null;
+    if(ops.length<(entries?minBlockOps:3)) return null;
     // Register-only code (including effective address arithmetic) needs
     // no guest-memory import, so it also works after non-WASM heap growth.
     if(!memory) {

@@ -68,6 +68,17 @@ for(const flags of [0x202,0x613,0x8d7,0x216]) {
   }
 }
 
+// Eligibility uses the translated prefix, not the longer cached block.
+// Do not install a short WASM prefix when the runtime requests eight ops.
+{
+  const p=program([[0x89,0xc0],[0x83,0xc0,1],[0x43],[0x0f,0x94,0xc2],
+    [0x43],[0x43],[0x43],[0x43]]);
+  pair(p.bytes,ROOT,null,(a,b)=>{
+    assert.equal(compile(a,ROOT,p.end,p.entries,8),null);
+    equal(a,b);
+  });
+}
+
 // Carry survives INC and an unsupported side exit. The next ADC is
 // executed by JS rather than accidentally folded into the compiled prefix.
 {
