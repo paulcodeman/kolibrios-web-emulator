@@ -238,4 +238,26 @@ pair([...loop.bytes,...branches],ROOT,(a,b)=>{
   });
 }
 
+// A hot JS path may batch register spills and the short leaf between
+// CALL and RET without changing the stack, flags, or instruction budget.
+{
+  const p=program([[0x54],[0x58],[0x25,0xff,0xff,0xff,0],
+    [0x0d,0,0,0,0x80],[0x35,0x20,0,0,0x80],[0xa9,1,0,0,0],
+    [0x50],[0x8f,0x05,0x05,0x51,0,0],[0x54],[0x5c]]);
+  for(let n=1;n<=p.entries.length;n++) {
+    pair(p.bytes,ROOT,null,(a,b)=>{
+      assert.equal(a.executeHotPath(ROOT,n),n);
+      interpreted(b,n);
+      equal(a,b);
+    });
+  }
+  for(const [code,sp] of [
+    [[0x50],3], [[0x58],0xffffffff],
+    [[0x8f,0x05,0xff,0xff,0xff,0xff],0x3500]
+  ]) pair(code,ROOT,(a,b)=>{a.cpu.regs[4]=b.cpu.regs[4]=sp;},(a,b)=>{
+    assert.equal(a.executeHotPath(ROOT,1),0,"faulting stack operation must fall back");
+    equal(a,b);
+  });
+}
+
 console.log("PASS generic x86 IR: flags, branches, relocation, budgets, rollback and hot dispatch");

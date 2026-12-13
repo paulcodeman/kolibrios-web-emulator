@@ -793,6 +793,32 @@
             regs[7]=end*4;
             regs[1]=0;
             next=pc+2;
+          } else if (op>=0x50 && op<=0x57) {
+            const sp=(regs[4]-4)>>>0;
+            if (sp+4>mem.length) break;
+            this.writeMem32(sp,regs[op&7]);
+            regs[4]=sp;
+          } else if (op>=0x58 && op<=0x5f) {
+            const sp=regs[4]>>>0;
+            if (sp+4>mem.length) break;
+            const value=view.getUint32(sp,true);
+            regs[4]=sp+4;
+            regs[op&7]=value;
+          } else if (op===0x8f && m===5) {
+            // POP to an absolute address. ESP-relative destinations use
+            // the decoder, since their address depends on the new ESP.
+            const sp=regs[4]>>>0, addr=view.getUint32(pc+2,true);
+            if (sp+4>mem.length || addr+4>mem.length) break;
+            const value=view.getUint32(sp,true);
+            regs[4]=sp+4;
+            this.writeMem32(addr,value);
+            next=pc+6;
+          } else if (op===0x0d || op===0x25 || op===0x35 || op===0xa9) {
+            const a=regs[0], b=view.getUint32(pc+1,true);
+            const value=op===0x0d ? a|b : op===0x35 ? a^b : a&b;
+            regs[9]=shared.updateLogicFlags32Js(regs[9],value);
+            if (op!==0xa9) regs[0]=value;
+            next=pc+5;
           } else if (op>=0xb8 && op<=0xbf) {
             regs[op&7] = view.getUint32(pc+1,true);
             next = pc+5;
