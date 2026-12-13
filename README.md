@@ -174,3 +174,17 @@ CALC through mouse and keyboard, extended keys in SCANCODE, the F2 game
 shortcut in LINES, the ZKEY window, and CPU cache and timer behavior. No
 external Kolibri root or separate compiler is required. This is a regression
 baseline, not a count of the working system calls or applications.
+
+The Pages build splits the desktop's built-in disk into a boot index and optional
+groups (games, 3D, demos, and other apps). Directory entries are available
+immediately; the first guest open or launch downloads that group. The browser
+can retry a failed group using the original full disk. The Apps, Marketplace, IDE
+and unbuilt local launcher still use the full bundle. For browser automation
+that opens an optional app directly rather than through the guest, use
+`await session.launchPathAsync(path)`.
+
+To test the generated launcher with Playwright/Chromium, run
+`node tools/autotest-launcher-lazy-assets.js`. Set `KOS_CHROMIUM` to an installed
+Chromium executable if Playwright's browser is unavailable. Optionally point
+`KOS_BASELINE_DIR` at an unmodified static checkout to compare cold taskbar and
+first-click times under a fixed network throttle.

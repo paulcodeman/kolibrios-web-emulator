@@ -64,6 +64,7 @@ jobs:
           mkdir -p dist
           cp *.html dist/
           cp -R src ide assets_kolibrios dist/
+          node tools/split-builtin-launcher-root.js dist
           python3 tools/pack-kstudio-cmm.py \
             --iso "$RUNNER_TEMP/kstudio-kolibri.iso" \
             --bundle assets_kolibrios/builtin-root-data.js \

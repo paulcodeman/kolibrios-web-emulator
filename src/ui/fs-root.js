@@ -67,6 +67,7 @@
       size: Math.max(0, Number(record && record.size) || 0) >>> 0,
       mtimeMs: Math.max(0, Number(record && record.mtimeMs) || 0),
       base64: String(record && record.base64 ? record.base64 : ""),
+      deferred: record?.deferred || null,
       bytes: null
     };
   }
@@ -283,6 +284,9 @@
       return null;
     }
     if (entry.kind === "file") {
+      if (entry.deferred) {
+        return {name: entry.name, kind: "file", size: entry.size, mtimeMs: entry.mtimeMs, deferred: entry.deferred};
+      }
       const bytes = entry.bytes instanceof Uint8Array ? entry.bytes : decodeBase64(entry.base64);
       return {
         name: entry.name,
@@ -394,7 +398,7 @@
     }
 
     function getBytes(entry) {
-      if (!entry || entry.kind !== "file") {
+      if (!entry || entry.kind !== "file" || entry.deferred) {
         return null;
       }
       if (!(entry.bytes instanceof Uint8Array)) {
@@ -564,11 +568,101 @@
   function createBundledRoot(manifest, { persistent = true } = {}) {
     const rootLabel = manifest && manifest.label ? String(manifest.label) : "builtin-kolibri-root";
     const storageKey = getPersistStorageKey(manifest);
-    const rootEntry = (persistent && loadPersistedSnapshot(manifest)) || buildEntryTreeFromManifest(manifest);
+    const savedRoot = persistent && loadPersistedSnapshot(manifest);
+    const rootEntry = savedRoot || buildEntryTreeFromManifest(manifest);
+    if (savedRoot) {
+      // The optimized desktop and other pages share the same saved root.
+      // Resolve unopened entries against the current bundle's index; a full
+      // bundle supplies their bytes directly, and a new split may move groups.
+      const currentFiles = new Map((manifest?.files || []).map(file => [file.path, file]));
+      const remaining = [savedRoot];
+      while (remaining.length) {
+        const entry = remaining.pop();
+        if (entry.kind === "directory") {
+          for (const child of entry.children.values()) remaining.push(child);
+        } else if (entry.deferred) {
+          const file = currentFiles.get(entry.deferred.path);
+          if (!file) continue;
+          entry.deferred = file.deferred || null;
+          entry.base64 = file.base64 || "";
+          entry.size = file.size >>> 0;
+        }
+      }
+    }
     const accessors = createRootAccessors(rootEntry);
     const virtualDisks = createVirtualDiskStore();
     let stats = measureEntryTree(rootEntry);
     let pendingFlush = Promise.resolve();
+    const groupLoads = new Map();
+    let fallbackLoad = null;
+    const fallbackManifest = typeof document !== "undefined" ? KosEmu.assets?.builtinKolibriRoot : null;
+
+    function loadFallback() {
+      if (!fallbackLoad) {
+        const url = manifest?.deferredFallback || fallbackManifest?.deferredFallback;
+        fallbackLoad = new Promise((resolve, reject) => {
+          if (!url || typeof document === "undefined") {
+            reject(new Error("Full bundle unavailable"));
+            return;
+          }
+          const script = document.createElement("script");
+          script.src = url;
+          script.onload = () => {
+            const full = KosEmu.assets.builtinKolibriRoot;
+            KosEmu.assets.builtinKolibriRoot = fallbackManifest;
+            script.remove();
+            if (!full || full === fallbackManifest) {
+              reject(new Error("Full bundle did not provide files"));
+              return;
+            }
+            resolve(new Map(full.files.map(file => [file.path, file.base64])));
+          };
+          script.onerror = () => {
+            script.remove();
+            reject(new Error("Full bundle request failed"));
+          };
+          document.head.appendChild(script);
+        }).catch(error => {
+          fallbackLoad = null;
+          throw error;
+        });
+      }
+      return fallbackLoad;
+    }
+
+    function prepareDeferredFile(kpath) {
+      const entry = accessors.resolveEntryRecord(kpath)?.entry;
+      if (!entry?.deferred || !manifest?.deferredGroups?.[entry.deferred.group]) {
+        return entry?.deferred ? loadFallback().then(applyBytes) : null;
+      }
+      const group = entry.deferred.group;
+      if (!groupLoads.has(group)) {
+        const pending = fetch(manifest.deferredGroups[group]).then(response => {
+          if (!response.ok) throw new Error(`Bundle group HTTP ${response.status}`);
+          return response.json();
+        }).then(entries => new Map(entries));
+        groupLoads.set(group, pending);
+      }
+      const pending = groupLoads.get(group);
+      return pending.then(applyBytes).catch(() => {
+        if (groupLoads.get(group) === pending) groupLoads.delete(group);
+        return loadFallback().then(applyBytes);
+      });
+
+      function applyBytes(data) {
+        if (!entry.deferred) return true;
+        const key = entry.deferred.path;
+        const base64 = data.get(key);
+        if (typeof base64 !== "string") throw new Error(`Missing bundled file: ${key}`);
+        const bytes = decodeBase64(base64);
+        if (bytes.length !== entry.size) throw new Error(`Invalid bundled file size: ${key}`);
+        entry.base64 = base64;
+        entry.bytes = bytes;
+        entry.deferred = null;
+        return true;
+      }
+    }
+
 
     function updateStats() {
       stats = measureEntryTree(rootEntry);
@@ -605,6 +699,7 @@
       entry.kind = "file";
       entry.size = bytes.length >>> 0;
       entry.mtimeMs = Date.now();
+      entry.deferred = null;
       entry.bytes = bytes;
       entry.base64 = encodeBase64(bytes);
       parent.parentEntry.children.set(name.toLowerCase(), entry);
@@ -625,7 +720,8 @@
       }
       const offset = options && options.offset !== undefined ? (options.offset >>> 0) : 0;
       const patch = cloneBytes(options && options.data);
-      const base = accessors.getBytes(record.entry) || new Uint8Array(0);
+      const base = targetAccessors.getBytes(record.entry);
+      if (!base) return { errorCode: 10, written: 0 };
       const nextSize = Math.max(base.length >>> 0, (offset + patch.length) >>> 0) >>> 0;
       const next = new Uint8Array(nextSize);
       next.set(base.subarray(0, Math.min(base.length, next.length)), 0);
@@ -652,7 +748,8 @@
         return { errorCode: 10, written: 0 };
       }
       const size = options && options.size !== undefined ? (options.size >>> 0) : 0;
-      const base = accessors.getBytes(record.entry) || new Uint8Array(0);
+      const base = targetAccessors.getBytes(record.entry);
+      if (!base) return { errorCode: 10, written: 0 };
       const next = new Uint8Array(size);
       next.set(base.subarray(0, Math.min(base.length, size)), 0);
       record.entry.bytes = next;
@@ -742,6 +839,7 @@
     return {
       label: rootLabel,
       permission: "granted",
+      prepareDeferredFile,
       summaryText() {
         return `${rootLabel} | ${stats.fileCount} files | bundled | ${supportsLocalStorage() ? "persisted" : "volatile"}`;
       },

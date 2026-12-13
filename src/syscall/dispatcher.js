@@ -5387,11 +5387,30 @@
         });
       },
 
+      waitForDeferredFile(path, errorCode = 5) {
+        const prepare = this.prepareDeferredFile;
+        const ready = this.continueAsyncHostFsRequest(
+          "pendingBundledFile",
+          typeof prepare === "function" ? () => prepare(this.resolveKosPath(path)) : null,
+          { fallbackResult: false, failLabel: "Deferred built-in file load failed" }
+        );
+        if (this.repeatCurrentInstruction) {
+          return true;
+        }
+        if (ready === false) {
+          this.writeReg(REG.EAX, errorCode >>> 0);
+          this.writeReg(REG.EBX, 0);
+          return true;
+        }
+        return false;
+      },
+
       sysFileRead(infoPtr, encoded) {
         const offset = this.readMem32((infoPtr + 4) >>> 0) >>> 0;
         const size = this.readMem32((infoPtr + 0x0c) >>> 0) >>> 0;
         const bufferPtr = this.readMem32((infoPtr + 0x10) >>> 0) >>> 0;
         const path = this.readFileApiPath(infoPtr, encoded);
+        if (this.waitForDeferredFile(path, 5)) return;
         const asyncData = this.continueAsyncHostFileRead(
           typeof this.loadHostFileAsync === "function" && this.fileProviderAsync
             ? () => this.loadHostFileAsync(path)
@@ -5499,6 +5518,7 @@
         const size = this.readMem32((infoPtr + 0x0c) >>> 0) >>> 0;
         const bufferPtr = this.readMem32((infoPtr + 0x10) >>> 0) >>> 0;
         const path = this.readFileApiPath(infoPtr, encoded);
+        if (this.waitForDeferredFile(path, 10)) return;
         const data = size && bufferPtr ? (this.readMemBlock(bufferPtr, size) || new Uint8Array(0)) : new Uint8Array(0);
         const asyncResult = this.continueAsyncHostFileMutation(
           typeof this.writeExistingHostFileAsync === "function" && this.fileMutationProviderAsync
@@ -5518,6 +5538,7 @@
         const sizeLo = this.readMem32((infoPtr + 4) >>> 0) >>> 0;
         const sizeHi = this.readMem32((infoPtr + 8) >>> 0) >>> 0;
         const path = this.readFileApiPath(infoPtr, encoded);
+        if (this.waitForDeferredFile(path, 10)) return;
         if (sizeHi !== 0) {
           this.writeReg(REG.EAX, 33);
           this.writeReg(REG.EBX, 0);
@@ -5642,6 +5663,7 @@
           this.writeReg(REG.EBX, 0);
           return;
         }
+        if (this.waitForDeferredFile(path, -5)) return;
         const result = this.startHostApplication
           ? this.startHostApplication(path, params, flags)
           : { errorCode: 5, pid: 0 };

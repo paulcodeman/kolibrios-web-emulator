@@ -687,6 +687,11 @@
       emulator.getHostPixelColorAt = (x, y) => this.manager.getPixelColorAt(x | 0, y | 0);
       emulator.fileProvider = this.app.getFileProvider();
       emulator.fileProviderAsync = this.app.getFileProviderAsync();
+      emulator.prepareDeferredFile = (path) => {
+        const root = this.app.browserFsRoot;
+        const pending = root?.prepareDeferredFile?.(path);
+        return pending?.then(() => !this.removed && this.app.browserFsRoot === root);
+      };
       emulator.fileInfoProvider = this.app.getFileInfoProvider();
       emulator.fileInfoProviderAsync = this.app.getFileInfoProviderAsync();
       emulator.fileMutationProvider = this.app.getFileMutationProvider();
@@ -4411,6 +4416,16 @@
         this.setActiveProcess(process);
       }
       return process;
+    }
+
+    async launchPathAsync(path, options) {
+      const normalized = normalizeKosPath(path, options && options.baseFolder ? options.baseFolder : "/sys");
+      const root = this.app.browserFsRoot;
+      await root?.prepareDeferredFile?.(normalized);
+      if (root !== this.app.browserFsRoot) {
+        throw new Error("Filesystem changed during application launch.");
+      }
+      return this.launchPath(normalized, options);
     }
 
     launchPath(path, options) {

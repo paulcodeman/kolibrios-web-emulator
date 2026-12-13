@@ -1370,6 +1370,11 @@
       await Promise.all(tasks);
     }
 
+    prepareDeferredFile(kpath) {
+      const normalized = normalizeKosInput(kpath) || "/";
+      return parseHdDiskVolumePath(normalized) ? null : this.baseRoot?.prepareDeferredFile?.(normalized);
+    }
+
     fileProvider(kpath) {
       const normalized = normalizeKosInput(kpath) || "/";
       const hdPath = parseHdDiskVolumePath(normalized);

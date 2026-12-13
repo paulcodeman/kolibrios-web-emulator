@@ -3839,6 +3839,7 @@ class Emulator {
     this.repeatCurrentInstruction = false;
     this.pendingHostFsRead = null;
     this.pendingHostFsInfo = null;
+    this.pendingBundledFile = null;
     this.pendingHostFsMutation = null;
     this.resourceWaitDeadline = 0;
     this.waitEventDeadlineAt = 0;
