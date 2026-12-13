@@ -1,3 +1,4 @@
+const assert = require("node:assert/strict");
 const { loadKosRuntime } = require("./ui-harness");
 
 const { Emulator, createHeadlessSurface } = loadKosRuntime();
@@ -27,6 +28,7 @@ function createBareEmulator(cpuBackend) {
     regs,
     fpu: new Float64Array(8),
     fpuSize: 0,
+    fpuTop: 0,
     fpuStatusWord: 0,
     mmx: new Uint32Array(16),
     xmm: new Uint32Array(32),
@@ -67,13 +69,16 @@ try {
     incTop.fpuPush(3);
     incTop.fpuPush(2);
     incTop.fpuPush(1);
+    const {fpuTop, fpuSize} = incTop.cpu;
+    const slots = incTop.cpu.fpu.slice();
     if (!incTop.executeBasicInstruction(0)) {
       throw new Error(`FINCSTP instruction was not handled for backend ${cpuBackend}.`);
     }
     assertClose(incTop.fpuPeek(), 2, `FINCSTP should advance TOP to the next stack entry (${cpuBackend})`);
-    if ((incTop.cpu.fpuSize | 0) !== 2) {
-      throw new Error(`FINCSTP should reduce the visible stack size in the simplified model (${cpuBackend}), got ${incTop.cpu.fpuSize}.`);
-    }
+    // FINCSTP rotates TOP without popping or retagging any physical register.
+    assert.equal(incTop.cpu.fpuTop, (fpuTop + 1) & 7, cpuBackend);
+    assert.equal(incTop.cpu.fpuSize, fpuSize, cpuBackend);
+    assert.deepEqual(incTop.cpu.fpu, slots, cpuBackend);
   }
 
   console.log("Autotest OK: x87 D9 FC/FD/F7 keep FRNDINT, FSCALE, and FINCSTP semantics aligned on JS and WASM helper backends.");

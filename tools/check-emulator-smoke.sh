@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Small deterministic regressions that gate Pages deployment.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+node tools/autotest-x87-d9f-ops.js
+node tools/autotest-x87-fprem-helpers.js
+node tools/autotest-easyshot.js --js
+node tools/autotest-easyshot.js
+node tools/autotest-syspanel.js --js
+node tools/autotest-syspanel.js
+node tools/autotest-demos.js --require-wasm --repeat=3 PLASMA

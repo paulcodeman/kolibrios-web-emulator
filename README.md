@@ -94,7 +94,10 @@ For a sustained frame-rate sample, append `?demo=TUBE&frames=100`. The
 test counts image presentations, including guest waits between frames,
 and reports the time spent in emulator steps. The first frame starts
 the timer. The Node test compares JS and automatic execution at fixed instruction
-budgets with a simulated clock. Use `--repeat=3` for median timings.
+budgets with a simulated clock. Use `--repeat=3` for median timings. The
+test reports compiled WASM counters for every Auto sample. Ordinary parity
+allows a JS fallback. Use `node tools/autotest-demos.js --require-wasm --repeat=3 PLASMA`
+to require compiled execution in every sample of a known hot demo.
 
 The desktop and benchmark accept an optional `cpuMHz` query parameter
 (integer 1 to 4294, default 2400). It sets the frequency reported to all

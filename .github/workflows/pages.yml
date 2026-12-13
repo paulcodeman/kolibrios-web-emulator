@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - 'ci/emulator-**'
   workflow_dispatch:
 
 env:
@@ -16,7 +17,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: github-pages
+  group: ${{ startsWith(github.ref, 'refs/heads/ci/emulator-') && format('emulator-checks-{0}', github.ref) || 'github-pages' }}
   cancel-in-progress: true
 
 jobs:
@@ -25,6 +26,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Verify emulator smoke tests
+        run: bash tools/check-emulator-smoke.sh
 
       - name: Check out the tested KStudio editor
         uses: actions/checkout@v5
@@ -35,6 +44,7 @@ jobs:
           persist-credentials: false
 
       - name: Configure Pages
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         uses: actions/configure-pages@v5
         with:
           token: ${{ secrets.PAGES_TOKEN || github.token }}
@@ -80,11 +90,13 @@ jobs:
           touch dist/.nojekyll
 
       - name: Upload Pages artifact
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         uses: actions/upload-pages-artifact@v4
         with:
           path: dist
 
   deploy:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-latest
     environment:

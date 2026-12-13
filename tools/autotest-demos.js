@@ -14,7 +14,8 @@ const median = values => {
   values.sort((a,b) => a-b);
   return (values[(values.length-1)>>1]+values[values.length>>1])/2;
 };
-const selected = new Set(args.filter(arg => !arg.startsWith("--repeat=")));
+const requireWasm = args.includes("--require-wasm");
+const selected = new Set(args.filter(arg => arg !== "--require-wasm" && !arg.startsWith("--repeat=")));
 const digest = data => createHash("sha256").update(data).digest("hex");
 
 function run(file, cpuBackend) {
@@ -67,19 +68,24 @@ for (const file of demos) {
   const name = file.path.split("/").pop();
   if (selected.size && !selected.has(name)) continue;
   try {
-    const reference = [], accelerated = [];
-    let auto;
+    const reference = [], automatic = [], counters = [];
     for (let i=0;i<repeats;i++) {
+      let auto;
       if (i%2) auto = run(file,"auto");
       const js = run(file,"js");
       if (!(i%2)) auto = run(file,"auto");
       assert.deepEqual(auto.state,js.state);
       reference.push(js.ms);
-      accelerated.push(auto.ms);
+      automatic.push(auto.ms);
+      const compiled = auto.iterations > 0 || auto.blocks > 0;
+      counters.push({iterations:auto.iterations, blocks:auto.blocks, compiled});
+      assert(!requireWasm || compiled, `Auto run ${i+1} did not execute compiled WASM`);
     }
-    const a = median(reference), b = median(accelerated);
-    console.log(name,a.toFixed(1),b.toFixed(1),"ms", (a/b).toFixed(2)+"x",
-      auto.iterations,"iterations",auto.blocks,"blocks");
+    const a = median(reference), b = median(automatic);
+    const compiled = counters.filter(sample => sample.compiled).length;
+    console.log(name, a.toFixed(1), b.toFixed(1), "ms", (a/b).toFixed(2)+"x",
+      `WASM ran in ${compiled}/${repeats} samples; iterations/blocks per run:`,
+      counters.map(sample => `${sample.iterations}/${sample.blocks}`).join(", "));
     count++;
   } catch (error) {
     console.error(name,error.message.slice(0,1200));
@@ -87,4 +93,5 @@ for (const file of demos) {
   }
 }
 assert.equal(count, selected.size || demos.length);
-console.log("PASS",count,"demos, JS vs automatic acceleration at fixed instruction budgets");
+console.log("PASS",count,"demos with matching JS/Auto results",
+  requireWasm ? "and compiled WASM in every Auto run" : "(Auto may use JS fallback)");
