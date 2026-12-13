@@ -75,6 +75,13 @@ to amortize the JS/WASM boundary. Shorter prefixes stay on the existing
 JS path; loop batches and specialized translators are not affected.
 The demo runner reports executed IR instructions separately.
 
+Cached floating-point batches also cover x87 setup and stack rotation,
+packed SSE arithmetic with guarded special values, and SSE2 MOVQ
+transfers. Memory and unusual encodings that fail a guard use the
+reference decoder. Run `node tools/autotest-float-run.js` for state and
+bit-pattern parity, or `node tools/benchmark-float-run.js` for a synthetic
+comparison of the scalar, packed, and x87 paths.
+
 Each page keeps up to 256 immutable modules per translation cache.
 Integer IR modules use relative offsets and can be reused after relocation.
 Each process binds its own RAM and write journal. Code is checked before

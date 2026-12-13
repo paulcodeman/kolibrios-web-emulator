@@ -760,7 +760,8 @@
               (this.hostCallStubs.size && this.hostCallStubs.has(pc))) break;
           const op = mem[pc], m = mem[pc+1];
           let next = pc+1;
-          if (op>=0xd8 && op<=0xdf) {
+          if ((op>=0xd8 && op<=0xdf) || ((op===0xf3 || op===0x66) && m===0x0f &&
+               mem[pc+2]===(op===0xf3 ? 0x7e : 0xd6))) {
             const n = this.executeFloatRun(null,0,limit-count,pc);
             if (!n) break;
             count += n;
@@ -1042,7 +1043,8 @@
           this.lastEip = entry.addr >>> 0;
           if (block.floatOps && !this.traceOpcodes && !this.traceRegs) {
             const opcode = this.cpu.mem[entry.addr];
-            if ((opcode >= 0xd8 && opcode <= 0xdf) || opcode === 0x0f || opcode === 0xf3) {
+            if ((opcode >= 0xd8 && opcode <= 0xdf) || opcode === 0x0f || opcode === 0xf3 ||
+                (opcode === 0x66 && this.cpu.mem[entry.addr+1]===0x0f && this.cpu.mem[entry.addr+2]===0xd6)) {
               const count = this.executeFloatRun(entries,i,Math.min(entries.length,i+budget-executed));
               if (count) {
                 i += count-1;
@@ -1141,7 +1143,8 @@
           simplePlan: plan,
           floatOps: this.cpuBackend === "auto" && entries.length >= 2 && entries.some(entry => {
             const op = codeBytes?.[entry.addr];
-            return (op >= 0xd8 && op <= 0xdf) || op === 0xf3 || op === 0x0f;
+            return (op >= 0xd8 && op <= 0xdf) || op === 0xf3 || op === 0x0f ||
+              (op===0x66 && codeBytes[entry.addr+1]===0x0f && codeBytes[entry.addr+2]===0xd6);
           }),
           loopWarmup: this.cpuBackend === "auto" && this.cpuWasmHelperBackend &&
             KosEmu.emu.compileWasmLoop && codeBytes?.[end] === 0x75 ? 32 : 0,

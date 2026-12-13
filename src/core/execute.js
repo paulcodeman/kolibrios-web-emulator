@@ -919,17 +919,72 @@
             last = pc++;
             continue;
           }
+          if ((op===0xf3 || op===0x66) && m===0x0f &&
+              mem[pc+2]===(op===0xf3 ? 0x7e : 0xd6) && xmm) {
+            // MOVQ transfers bits, not numbers. Preserve NaN payloads,
+            // and zero the high lanes only for a register destination.
+            const load=op===0xf3, mod=mem[pc+3];
+            if (mod===undefined) break;
+            const r=(mod>>3&7)*4, rm=mod&7;
+            let len=4;
+            if (mod>=192) {
+              if (entry && entry.next!==pc+len) break;
+              const from=load ? rm*4 : r, to=load ? r : rm*4;
+              xmm[to]=xmm[from];xmm[to+1]=xmm[from+1];
+              xmm[to+2]=0;xmm[to+3]=0;
+            } else {
+              if (this.addrSizeOverride===16 || this.segOverride) break;
+              const sib=rm===4, base=sib ? mem[pc+4]&7 : rm;
+              const offset=sib?5:4, absolute=base===5 && mod<64;
+              len=offset+(absolute || mod>=128 ? 4 : mod>=64 ? 1 : 0);
+              if (pc+len>mem.length || (entry && entry.next!==pc+len)) break;
+              let disp=len-offset===4 ? cpu.view.getInt32(pc+offset,true) :
+                len-offset===1 ? cpu.view.getInt8(pc+offset) : 0;
+              if (sib) {
+                const s=mem[pc+4],index=(s>>3)&7;
+                if(index!==4)disp+=cpu.regs[index]<<(s>>6);
+              }
+              const addr=((absolute?0:cpu.regs[base])+disp)>>>0;
+              if (addr+8>mem.length) break;
+              if (load) {
+                xmm[r]=cpu.view.getUint32(addr,true);
+                xmm[r+1]=cpu.view.getUint32(addr+4,true);
+                xmm[r+2]=0;xmm[r+3]=0;
+              } else {
+                if (this.codeCacheChunkMasks.size) this.invalidateBasicBlocksForWrite(addr,8);
+                cpu.view.setUint32(addr,xmm[r],true);
+                cpu.view.setUint32(addr+4,xmm[r+1],true);
+              }
+            }
+            last=pc;pc+=len;
+            continue;
+          }
           if (op === 0x0f || op === 0xf3) {
             const scalar = op === 0xf3;
             const len = scalar ? 4 : 3;
             const mod = mem[pc+len-1];
             if ((entry && entry.next !== pc+len) || !(mod >= 192) || !xmm) break;
             const dst = (mod>>3 & 7)*4, src = (mod & 7)*4;
-            if (scalar && m === 0x0f) {
-              const cmd = mem[pc+2];
-              const kind = cmd === 0x58 ? 0 : cmd === 0x59 ? 2 : cmd === 0x5c ? 1 : cmd === 0x5e ? 3 : -1;
-              if (kind < 0) break;
-              xmm[dst] = sseBinaryFloat32Bits(xmm[dst],xmm[src],kind);
+            const cmd=scalar ? mem[pc+2] : m;
+            const kind=cmd===0x58 ? 0 : cmd===0x5c ? 1 : cmd===0x59 ? 2 : cmd===0x5e ? 3 : -1;
+            if (scalar && m===0x0f && kind>=0) {
+              xmm[dst]=sseBinaryFloat32Bits(xmm[dst],xmm[src],kind);
+            } else if (!scalar && kind>=0) {
+              const f=cpu.xmmF;
+              for (let lane=0;lane<4;lane++) {
+                const d=dst+lane, q=src+lane;
+                const left=xmm[d], right=xmm[q];
+                // Keep the existing bit-level helper for NaN, infinity and
+                // division by zero. A Float32Array write rounds once, just as
+                // the reference helper does for finite arithmetic.
+                if (!f || (left&0x7f800000)===0x7f800000 || (right&0x7f800000)===0x7f800000 ||
+                    (kind===3 && (right&0x7fffffff)===0)) {
+                  xmm[d]=sseBinaryFloat32Bits(left,right,kind);
+                } else {
+                  const x=f[d],y=f[q];
+                  f[d]=kind===0 ? x+y : kind===1 ? x-y : kind===2 ? x*y : x/y;
+                }
+              }
             } else if (!scalar && m === 0x28) {
               xmm[dst] = xmm[src];
               xmm[dst+1] = xmm[src+1];
@@ -987,7 +1042,14 @@
             b = short ? cpu.view.getInt16(addr,true) : wide ? cpu.view.getFloat64(addr,true) :
               op === 0xda ? cpu.view.getInt32(addr,true) : cpu.view.getFloat32(addr,true);
           } else if (entry && entry.next !== pc+2) break;
-          if (op===0xdf && m===0xe0) {
+          if (op===0xdb && m===0xe3) { // FNINIT
+            fpu.fill(0);
+            top=0;size=0;cpu.fpuStatusWord=0;
+          } else if (op===0xdd && kind===0 && m>=192) {
+            // Match FFREE in the reference decoder, which does not keep tags.
+          } else if (op===0xd9 && (m===0xf6 || m===0xf7)) {
+            top=(top+(m===0xf6 ? 7 : 1))&7; // TOP only
+          } else if (op===0xdf && m===0xe0) {
             cpu.regs[0] = (cpu.regs[0]&0xffff0000) | (cpu.fpuStatusWord&65535);
           } else if (op===0xdd && idx<size && (kind===2 || kind===3)) {
             fpu[slot] = a;
