@@ -71,6 +71,70 @@ for (const [body, budget, flags] of [
   js.stop();
 }
 
+// Signed inclusive fill using four distinct EBP locals. Use relocated
+// bytes, partial instruction budgets and inputs that must remain interpreted.
+for (const test of [
+  {i:-42,last:722,budget:6301, bulk:true},
+  {i:-160,last:24,budget:2107, bulk:true},
+  {i:8,last:7,budget:25},
+  {i:0x7ffffffe,last:0x7fffffff,budget:69, bulk:true},
+  {i:0,last:200,ptr:0x4801,budget:169},
+  {i:0,last:200,ptr:0x30f8,budget:30},
+  {i:0,last:200,ptr:0xfffffff8,budget:91,bulk:true}
+]) {
+  const addr=0x1850, ebp=0x3100;
+  const bytes=[0x8b,0x45,0xfc,0x8b,0x4d,0xf8,0x39,0xc8,0x7f,0x11,
+    0x8b,0x45,0xf4,0x8b,0x4d,0xf0,0x89,0x01,0x83,0x45,0xf0,4,
+    0xff,0x45,0xfc,0xeb,0xe5,0xeb,0xfe];
+  function run(backend) {
+    const emu=create(backend);
+    const {mem,regs,view}=emu.cpu;
+    mem.set(bytes,addr);
+    regs.set([3,5,7,9,0x3500,ebp,15,17,addr,0x603]);
+    for (const [off,value] of [[4,test.i],[8,test.last],[12,0xa1b2c3d4],[16,test.ptr??0x4800]]) {
+      view.setUint32(ebp-off,value,true);
+    }
+    emu._perfCalibrated=true;
+    emu.maxInstructions=emu.backgroundMaxInstructions=test.budget;
+    emu.step();
+    return emu;
+  }
+  const auto=run("auto"), js=run("js");
+  compare(js,auto);
+  assert.equal(!!auto.bulkFillIterations,!!test.bulk,JSON.stringify(test));
+  auto.stop();
+  js.stop();
+}
+
+// A short forward-exit loop clears one dword in each two-dword
+// record. The first dword must remain unchanged, even across a batch exit.
+for (const budget of [6121,9013,25013]) {
+  const addr=0x1000, base=0x5800, ebp=0x3000;
+  const bytes=[0x8b,0x45,0xf4,0x3d,0xff,0x03,0,0,0x7f,0x17,
+    0x8b,0x45,0x10,0x8b,0x4d,0xf4,0x8d,0x04,0xc8,0x83,0xc0,4,
+    0xc7,0,0,0,0,0,0xff,0x45,0xf4,0xeb,0xdf,0xeb,0xfe];
+  function run(backend) {
+    const emu=create(backend);
+    const {mem,regs,view}=emu.cpu;
+    mem.set(bytes,addr);
+    mem.fill(0x5a,base,base+8192);
+    regs.set([3,5,7,9,0x3500,ebp,15,17,addr,0x203]);
+    view.setUint32(ebp-12,0,true);
+    view.setUint32(ebp+16,base,true);
+    emu._perfCalibrated=true;
+    emu.maxInstructions=emu.backgroundMaxInstructions=budget;
+    emu.step();
+    return emu;
+  }
+  const auto=run("auto"), js=run("js");
+  compare(js,auto);
+  assert(auto.wasmLoopIterations>0,"short strided loop must use WASM");
+  assert.equal(auto.cpu.view.getUint32(base,true),0x5a5a5a5a);
+  assert.equal(auto.cpu.view.getUint32(base+4,true),0);
+  auto.stop();
+  js.stop();
+}
+
 // Follow a mixed x87/integer path across a conditional branch. Exercise
 // base-less SIB addressing, SAHF, a rounded integer store and a 64-bit store.
 for (const value of [-2.5, 0, 3.5]) {

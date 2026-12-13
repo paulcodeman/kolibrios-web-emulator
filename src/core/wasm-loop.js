@@ -92,6 +92,7 @@
   function bind(plan, emu, helpers) {
     const memory = memories.get(emu.cpu.mem);
     if (!memory) return null;
+    if (plan.frameFill) return bindFrameFill(plan,emu,helpers);
     if (plan.region) return bindNested(plan,emu,helpers,memory);
     if (plan.stream) return bindStream(plan,emu,helpers,memory);
     return plan.simple ? bindSimple(plan, emu, helpers, memory) : bindInteger(plan, emu, helpers, memory);
@@ -1248,7 +1249,10 @@
         else loops.push({first:to,last:i,targets:[]});
       }
     }
-    if (!floating && !vector && !mmx && ins.length<20 && !usesES && !counted && !ins.some(op=>mem[op.addr]===0xe8)) return null;
+    // A compact CMP/Jcc loop with an unconditional back edge can still
+    // be hot (e.g. creating or normalizing a large histogram table).
+    if (!floating && !vector && !mmx && ins.length<(topTest ? 9 : 20) &&
+        !usesES && !counted && !ins.some(op=>mem[op.addr]===0xe8)) return null;
     // A forward edge to a loop header must land outside its loop scope.
     loops.sort((a,b)=>a.last-b.last);
     // Open forward blocks inside the innermost enclosing natural loop.
@@ -1381,6 +1385,69 @@
     };
   }
 
+  // Recognize a signed, inclusive dword fill emitted by stack-based
+  // compilers. Lower its contiguous write to TypedArray.fill, not a WASM
+  // import (and a journal entry) for each pixel. This matches instruction
+  // bytes at any guest address, not an executable name or entry point.
+  const frameFillPattern = [
+    0x8b,0x45,null, 0x8b,0x4d,null, 0x39,0xc8, 0x7f,0x11,
+    0x8b,0x45,null, 0x8b,0x4d,null, 0x89,0x01,
+    0x83,0x45,null,0x04, 0xff,0x45,null, 0xeb,0xe5
+  ];
+  function compileFrameFill(emu,start,end,after,helpers) {
+    const {mem,view}=emu.cpu;
+    const offsets=[2,5,12,15].map(i=>view.getInt8(start+i));
+    if (after-start!==frameFillPattern.length || end!==after-2 ||
+        !frameFillPattern.every((byte,i)=>byte===null || mem[start+i]===byte) ||
+        mem[start+20]!==mem[start+15] || mem[start+24]!==mem[start+2] ||
+        offsets.some((x,i)=>offsets.some((y,j)=>j<i && Math.abs(x-y)<4))) return null;
+    return remember({
+      frameFill:true,start,end,after,codeStart:start,code:mem.slice(start,after),offsets,
+      sites:[0,3,6,8,10,13,16,18,22,25].map(x=>start+x)
+    },emu,helpers);
+  }
+
+  function bindFrameFill(plan,emu,helpers) {
+    const {start,end,after,code,sites,offsets}=plan;
+    const {mem,view,u32}=emu.cpu;
+    if (!u32 || u32.buffer!==mem.buffer || u32.byteOffset!==mem.byteOffset) return null;
+    const [iOff,lastOff,colorOff,ptrOff]=offsets;
+    return function executeFrameFill(budget) {
+      const regs=emu.cpu.regs;
+      if (budget<20 || emu.cpu.mem!==mem || emu.segOverride || emu.addrSizeOverride===16 ||
+          regs[8]!==start || emu.traceOpcodes || emu.traceRegs) return 0;
+      for (let i=0;i<code.length;i++) if (mem[start+i]!==code[i]) return 0;
+      for (const site of sites) if (emu.syscallSiteSet.has(site) || emu.hostCallStubs?.has(site)) return 0;
+      const base=regs[5], iAddr=base+iOff, lastAddr=base+lastOff;
+      const colorAddr=base+colorOff, ptrAddr=base+ptrOff;
+      const lo=Math.min(iAddr,lastAddr,colorAddr,ptrAddr), hi=Math.max(iAddr,lastAddr,colorAddr,ptrAddr)+4;
+      if (lo<0 || hi>mem.length || hi>0x100000000 ||
+          (iAddr<after && iAddr+4>start) || (ptrAddr<after && ptrAddr+4>start)) return 0;
+      const i=view.getInt32(iAddr,true), last=view.getInt32(lastAddr,true);
+      // Leave the final comparison to x86, including zero-trip loops.
+      const count=Math.min(Math.floor(budget/10),4096,last-i+1,0x7fffffff-i);
+      if (count<2) return 0;
+      const first=view.getUint32(ptrAddr,true), stop=first+4*count;
+      if ((first&3) || stop>mem.length || stop/4>u32.length || stop>0xffffffff ||
+          (first<after && stop>start) ||
+          (first<hi && stop>lo)) return 0;
+      const color=view.getUint32(colorAddr,true);
+      emu.invalidateBasicBlocksForWrite(first,stop-first);
+      emu.invalidateBasicBlocksForWrite(iAddr,4);
+      emu.invalidateBasicBlocksForWrite(ptrAddr,4);
+      u32.fill(color,first/4,stop/4);
+      view.setUint32(ptrAddr,stop,true);
+      view.setInt32(iAddr,i+count,true);
+      regs[0]=color;
+      regs[1]=stop-4;
+      // The final ADD cannot carry (stop is guarded). INC preserves CF.
+      regs[9]=helpers.updateAddFlags32Js(regs[9],i+count-1,1,i+count)&~1;
+      emu.lastEip=end;
+      emu.bulkFillIterations+=count;
+      return count*10;
+    };
+  }
+
   // Multi-block integer loops. Every internal branch consumes the flags of
   // its immediate predecessor. Preserve carry separately for DEC and
   // reconstruct arithmetic flags at the branch that ended the batch.
@@ -1401,8 +1468,12 @@
     const after = blockOnly ? end : end + (nearBranch ? 6 : mem[end] === 0xe9 ? 5 : shortCounter ? 3 : 2);
     if (!memory || after > mem.length || start >= end || after - start > 1024) return null;
     if (!blockOnly && after + (nearBranch || mem[end] === 0xe9 ? view.getInt32(after-4,true) : view.getInt8(after-1)) !== start) return null;
+    if (topTest && after-start===frameFillPattern.length) {
+      const fill=compileFrameFill(emu,start,end,after,helpers);
+      if (fill) return fill;
+    }
     if (multiMemory && !blockOnly && !shortCounter &&
-        (end-start>=64 || (counted && (mem[start] === 0xaa || mem[start] === 0xab)) ||
+        (topTest || end-start>=64 || (counted && (mem[start] === 0xaa || mem[start] === 0xab)) ||
          mem.subarray(start,end).some(op=>op===0xac || op===0xaa || op===0xe8 || op===0xf3 || op===0x0f || (op>=0xd8 && op<=0xdf)))) {
       const nested=compileNested(emu,start,end,after,helpers);
       if (nested) return nested;
@@ -1498,6 +1569,10 @@
               0x76,...constant(1),AND,SET,CF,...putWord(b,[GET,TEMP,...constant(count),r===4?0x74:0x76])];
           } else return null;
         } else return null;
+      } else if (op === 0x3d) {
+        bytes = [GET,0,SET,LEFT,...constant(view.getInt32(pc,true)),SET,RIGHT];
+        pc+=4;
+        result = "sub";
       } else if (blockOnly && op === 0x99) {
         bytes = [GET,0,...constant(31),0x75,SET,2]; // CDQ
       } else if (blockOnly && op === 0x05) {
@@ -1754,6 +1829,10 @@
         } else if (op === 0x88 && address) bytes = store(address,byteReg(r),true);
         else if (op === 0x88 && b < 4) bytes = putByte(b,byteReg(r));
         else if (op === 0xc6 && address && r === 0) bytes = store(address,constant(mem[pc++]),true);
+        else if (op === 0xc7 && r === 0) {
+          bytes = write(constant(view.getInt32(pc,true)));
+          pc+=4;
+        }
         else if (op === 0xff && address && r === 6) bytes = push(src);
         else if (op === 0xff && address && r === 0) {
           bytes = [...src,SET,LEFT,...constant(1),SET,RIGHT,...write([GET,LEFT,GET,RIGHT,ADD])];
