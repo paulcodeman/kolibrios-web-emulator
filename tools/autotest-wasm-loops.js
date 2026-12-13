@@ -275,6 +275,60 @@ for (const [body,budget,wide] of [
   js.stop();
 }
 
+// A counted writer uses the carry from MUL even if EDX is reused before
+// INC. Check zero/nonzero high products, full flags, memory and partial budgets.
+for (const [seed, multiplier, extra] of [
+  [0,0,[]], [0xffffffff,1,[]], [0x80000000,2,[0xba,0,0,0,0]], [0xfedcba98,1664525,[]]
+]) {
+  const body = [0xab,0xf7,0xe3,...extra,0x40]; // STOSD / MUL EBX / [MOV EDX,0] / INC EAX
+  const setup = ({mem,regs}) => {
+    mem[0x1000+body.length]=0xe2; // LOOP
+    regs[0]=seed;
+    regs[1]=3000;
+    regs[3]=multiplier;
+    regs[7]=0x4000;
+  };
+  for (const budget of [body.length===4 ? 12000 : 15000, 7819]) {
+    const auto=loop("auto",body,budget,0x8d7,setup);
+    const js=loop("js",body,budget,0x8d7,setup);
+    assert(auto.wasmLoopIterations > 0, JSON.stringify({seed,multiplier,extra,budget, compiles:auto.wasmLoopCompiles, block:auto.basicBlockCache.get(0x1000)?.integerWarmup, esp:auto.cpu.regs[4], eip:auto.cpu.regs[8], ecx:auto.cpu.regs[1], memory:auto.cpu.mem.length}));
+    compare(js,auto);
+    auto.stop();
+    js.stop();
+  }
+}
+
+// Hot leaf blocks: sign extension, signed multiply with immediate followed
+// by full flag overwrite, and the 32-bit shift's exact exit flags.
+for (const mode of [4,5,7]) {
+  for (const count of [0,1,16,31,32]) {
+    const fn = [
+      0x99, // CDQ
+      0x69,0xc0,0xfd,0x43,3,0, // IMUL EAX,EAX,214013
+      0x6b,0xc0,0xfd, // IMUL EAX,EAX,-3
+      0x05,0xc3,0x9e,0x26,0, // ADD EAX,2531011
+      0xc1,0xc0|(mode<<3),count,
+      0xc3
+    ];
+    const setup = ({mem,view,regs}) => {
+      regs[0]=0x80000000;
+      regs[4]=0x3500;
+      mem.set(fn,0x2800);
+      for (let i=0;i<240;i++) {
+        const pc=0x1000+i*5;
+        mem[pc]=0xe8;
+        view.setInt32(pc+1,0x2800-pc-5,true);
+      }
+    };
+    const auto=loop("auto",[],240*7,0x8d7,setup);
+    const js=loop("js",[],240*7,0x8d7,setup);
+    assert(auto.wasmBlockRuns > 0, `mode=${mode} count=${count}`);
+    compare(js,auto);
+    auto.stop();
+    js.stop();
+  }
+}
+
 // A sequence of independent CALL sites, with no loop in caller or callee.
 // A new process reuses the same function at another base, with its own RAM.
 function repeatedCalls(mode, target, calls, increment, seed) {

@@ -97,7 +97,9 @@ the timer. The Node test compares JS and automatic execution at fixed instructio
 budgets with a simulated clock. Use `--repeat=3` for median timings. The
 test reports compiled WASM counters for every Auto sample. Ordinary parity
 allows a JS fallback. Use `node tools/autotest-demos.js --require-wasm --repeat=3 PLASMA`
-to require compiled execution in every sample of a known hot demo.
+to require compiled execution in every sample of a known hot demo. The smoke check also
+requires WASM for the bundled FIREWORK integer blocks and CROWNSCR counted
+pixel loops, then compares their guest state and frame to the JS interpreter.
 
 The desktop and benchmark accept an optional `cpuMHz` query parameter
 (integer 1 to 4294, default 2400). It sets the frequency reported to all

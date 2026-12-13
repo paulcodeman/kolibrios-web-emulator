@@ -1079,6 +1079,7 @@
           const extend=r===4 ? 0xad : 0xac;
           bytes=[...read(rm),SET,TEMP,GET,0,extend,GET,TEMP,extend,0x7e,0x42,32,0x88,0xa7,SET,2,
             GET,0,GET,TEMP,0x6c,SET,0];
+          if (r===4) test="unsignedMul";
         } else if (!prefix && op===0xf7 && (r===6 || r===7)) {
           // Use i32 division only for a zero/sign-extended dividend.
           const check=r===6 ? [GET,2] : [GET,2,GET,0,...constant(31),0x75,0x47];
@@ -1154,7 +1155,7 @@
           exitPc==null || exitPc<after || exitPc>=mem.length) return null;
       producer=header;
     } else if (counted || ins[producer]?.test==="dec") {
-      const preserves=op=>(op>=0x50 && op<=0x5f) || (op>=0x88 && op<=0x8b) ||
+      const preserves=op=>(op>=0x50 && op<=0x5f) || (op>=0x88 && op<=0x8b) || (op>=0xb0 && op<=0xbf) ||
         [0x98,0xa4,0xa5,0xaa,0xab,0xac,0xad,0xc3,0xc2].includes(op);
       let required=producer;
       if (counted) {
@@ -1168,10 +1169,16 @@
           let j=producer-1;
           while (j>=0 && (preserves(ins[j].op) || ins[j].test==="inc")) j--;
           if (j>=0 && ins[j].jump===exitPc && ins[j].test==="cmp") j--;
-          if (j>=0 && (ins[j].test!=="cmp" || ins[j].jump!==null)) return null;
+          const fromMul=ins[j]?.test==="unsignedMul";
+          if (j>=0 && ((!fromMul && ins[j].test!=="cmp") || ins[j].jump!==null)) return null;
           required=Math.max(0,j);
+          if (fromMul) {
+            // MUL sets CF if the high half is nonzero. Record it here,
+            // since an intervening move can reuse EDX before the INC.
+            ins[j].bytes=[...resolve(ins[j].bytes),GET,2,0x45,0x45,SET,ST];
+          }
           const last=ins[producer];
-          last.bytes=[...(j<0 ? [] : [GET,LEFT,GET,RIGHT,0x49,SET,ST]),
+          last.bytes=[...(j<0 || fromMul ? [] : [GET,LEFT,GET,RIGHT,0x49,SET,ST]),
             GET,last.op&7,SET,LEFT,...constant(1),SET,RIGHT,...last.bytes];
           last.cmpWidth=4;
           if (j<0) finalFlags="incKeep";
@@ -1385,7 +1392,8 @@
     if (!memory || after > mem.length || start >= end || after - start > 1024) return null;
     if (!blockOnly && after + (nearBranch || mem[end] === 0xe9 ? view.getInt32(after-4,true) : view.getInt8(after-1)) !== start) return null;
     if (multiMemory && !blockOnly && !shortCounter &&
-        (end-start>=64 || mem.subarray(start,end).some(op=>op===0xac || op===0xaa || op===0xe8 || op===0xf3 || op===0x0f || (op>=0xd8 && op<=0xdf)))) {
+        (end-start>=64 || (counted && (mem[start] === 0xaa || mem[start] === 0xab)) ||
+         mem.subarray(start,end).some(op=>op===0xac || op===0xaa || op===0xe8 || op===0xf3 || op===0x0f || (op>=0xd8 && op<=0xdf)))) {
       const nested=compileNested(emu,start,end,after,helpers);
       if (nested) return nested;
     }
@@ -1480,6 +1488,24 @@
               0x76,...constant(1),AND,SET,CF,...putWord(b,[GET,TEMP,...constant(count),r===4?0x74:0x76])];
           } else return null;
         } else return null;
+      } else if (blockOnly && op === 0x99) {
+        bytes = [GET,0,...constant(31),0x75,SET,2]; // CDQ
+      } else if (blockOnly && op === 0x05) {
+        bytes = [GET,0,SET,LEFT,...constant(view.getInt32(pc,true)),SET,RIGHT,
+          GET,LEFT,GET,RIGHT,ADD,SET,0];
+        pc+=4;
+        result = "add";
+      } else if (blockOnly && (op === 0xc1 || op === 0xd1) && m >= 192 &&
+                 (r === 4 || r === 5 || r === 7)) {
+        pc++;
+        const count = op === 0xc1 ? mem[pc++] & 31 : 1;
+        if (count === 0) bytes = []; // preserves every flag
+        else {
+          bytes = [GET,b,SET,LEFT,...constant((r << 5) | count),SET,RIGHT,
+            GET,LEFT,...constant(r === 4 ? 32-count : count-1),0x76,...constant(1),AND,SET,CF,
+            GET,LEFT,...constant(count),r === 4 ? 0x74 : r === 5 ? 0x76 : 0x75,SET,b];
+          result = "shift32";
+        }
       } else if (op === 0xa1) {
         bytes = [...load(constant(view.getInt32(pc,true))),SET,0];
         pc+=4;
@@ -1728,6 +1754,13 @@
         } else if (op === 0x28 && !address) {
           bytes = [...byteReg(b),SET,LEFT,...byteReg(r),SET,RIGHT,...put8(b,[GET,LEFT,GET,RIGHT,SUB])];
           result = "cmp8";
+        } else if (blockOnly && (op === 0x69 || op === 0x6b)) {
+          // The low product is independent of signedness. Only compile
+          // when a later instruction overwrites both CF and OF.
+          const immediate = op === 0x69 ? view.getInt32(pc,true) : view.getInt8(pc);
+          pc += op === 0x69 ? 4 : 1;
+          bytes = [...src,...constant(immediate),0x6c,SET,r];
+          result = "mul";
         } else if (blockOnly && op === 0xf7 && r === 4) {
           // Unsigned MUL. Require a later flag-writing operation before exit.
           bytes = [...src,SET,TEMP,GET,0,0xad,GET,TEMP,0xad,0x7e,0x42,32,0x88,0xa7,SET,2,
@@ -1757,7 +1790,7 @@
       if (blockOnly) {
         // A straight-line block can end after any instruction. Preserve
         // live flags through moves and rebuild them from the last ALU op.
-        if ([0xd1,0xd2,0x24,0xf3].includes(op)) return null;
+        if ([0xd2,0x24,0xf3].includes(op) || (op === 0xd1 && result !== "shift32")) return null;
         if (finalFlags === "mul" && ["inc","dec","inc8","dec8"].includes(result)) return null;
         if (result) finalFlags = result;
         if (result === "sub8") return null;
@@ -1767,6 +1800,13 @@
         // followed by ROL. Keep its dynamic type across forward branches.
         if (result) bytes.push(...constant(result === "add16" ? 1 : result === "sub16" ? 2 : 0),SET,TAG);
         else if (!branch && ![0x89,0x8b,0x88,0x8a,0xc6].includes(op) && !(op === 0xc1 && !wordSize && r === 0)) return null;
+      }
+      if (blockOnly && ["add","sub","inc","dec","inc8","dec8","cmp8"].includes(result)) {
+        const alu = ["add","inc","inc8"].includes(result) ? ADD : SUB;
+        // Logical operations and shifts preserve the preceding AF in the
+        // interpreter. Track it separately from the last flag operands.
+        bytes.push(GET,LEFT,GET,RIGHT,alu,GET,LEFT,XOR,GET,RIGHT,XOR,
+          ...constant(4),0x76,...constant(1),AND,SET,TAG);
       }
       if (result === "add") bytes.push(GET,LEFT,GET,RIGHT,ADD,GET,LEFT,0x49,SET,CF);
       if (result === "logic32") bytes.push(...constant(0),SET,CF);
@@ -1808,6 +1848,7 @@
     const body = [...constant(2),SET,CF];
     if (!blockOnly) body.push(0x02,0x40,0x03,0x40);
     if (counted) body.push(...constant(0),SET,TAG);
+    if (blockOnly) body.push(...constant(2),SET,TAG); // leave input AF unchanged
     if (innerStart !== null) {
       // One nested header may have several incoming back edges. Forward
       // branches must stay inside it. Each taken edge consumes one unit
@@ -1856,8 +1897,9 @@
       body.push(0x0b);
     }
     for (let i=0;i<COUNT;i++) body.push(GET,i);
-    // Pack the carry preserved by DEC into the two low bits of the count.
-    body.push(GET,COUNT,...constant(2),0x74,GET,CF,OR);
+    // The low pairs encode CF and AF, with 2 meaning "unchanged".
+    body.push(GET,COUNT,...constant(4),0x74,GET,CF,OR,
+      ...(blockOnly ? [GET,TAG,...constant(2),0x74] : constant(8)),OR);
 
     return remember({
       module:compileModule(body,[3,3],scalarSse),scalarSse,memorySize:mem.length,start,end,after,codeStart,codeEnd,code,
@@ -1936,6 +1978,11 @@
           ? helpers.updateAddFlagsJs(regs[9],left,rhs,left+rhs,16)
           : helpers.updateSubFlagsJs(regs[9],left,rhs,left-rhs,16);
         if (right & 0x40000) regs[9] = (regs[9] & ~0x801) | cf;
+      } else if (kind === "shift32") {
+        const mode = right >>> 5, count = right & 31;
+        const value = mode === 4 ? left << count : mode === 5 ? left >>> count : left >> count;
+        const of = count === 1 && (mode === 4 ? ((value >>> 31) ^ cf) : mode === 5 && (left >>> 31));
+        regs[9] = helpers.updateLogicFlags32Js(regs[9],value) | cf | (of ? 0x800 : 0);
       } else if (kind === "inc8") regs[9] = helpers.updateAddFlags8Js(regs[9],left,right,left+right);
       else if (kind === "dec8") regs[9] = helpers.updateSubFlags8Js(regs[9],left,right,left-right);
       else if (kind === "logic8") regs[9] = helpers.updateLogicFlags8Js(regs[9],left);
@@ -1944,6 +1991,8 @@
       else if (kind === "cmp8") regs[9] = helpers.updateSubFlags8Js(regs[9],left,right,left-right);
       else if (kind) regs[9] = helpers.updateSubFlags32Js(regs[9],left,right,left-right);
       if (kind === "dec" || kind === "inc" || kind === "inc8" || kind === "dec8") regs[9] = (regs[9] & ~1) | cf;
+      const af = (out[COUNT] >>> 2) & 3;
+      if (af !== 2) regs[9] = (regs[9] & ~0x10) | (af << 4);
       regs[8] = exit ? exit.to : out[AGAIN] ? start : after;
       for (let i=0;i<used;) {
         const first = addresses[i];
@@ -1954,7 +2003,7 @@
       emu.lastEip = blockOnly ? sites[sites.length-1] : exit ? exit.addr : end;
       if (blockOnly) emu.wasmBlockRuns++;
       else emu.wasmLoopIterations += limit-out[LIMIT];
-      return out[COUNT] >>> 2;
+      return out[COUNT] >>> 4;
     };
   }
   globalThis.KosEmu.emu.reuseWasmCode = reuse;
