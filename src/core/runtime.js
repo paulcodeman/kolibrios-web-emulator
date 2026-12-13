@@ -1090,7 +1090,7 @@
         return this.cacheBasicBlockWithPlan(entries, null);
       },
 
-      cacheBasicBlockWithPlan(entries, precomputedSimplePlan) {
+      cacheBasicBlockWithPlan(entries, precomputedSimplePlan, codeBytes = this.cpu?.mem || this.imageData) {
         const plan = precomputedSimplePlan || this.buildSimpleBasicBlockPlan(entries);
         if (!entries || !entries.length) {
           return false;
@@ -1114,11 +1114,11 @@
           pages: [],
           simplePlan: plan,
           floatOps: this.cpuBackend === "auto" && entries.length >= 2 && entries.some(entry => {
-            const op = this.cpu.mem[entry.addr];
+            const op = codeBytes?.[entry.addr];
             return (op >= 0xd8 && op <= 0xdf) || op === 0xf3 || op === 0x0f;
           }),
           loopWarmup: this.cpuBackend === "auto" && this.cpuWasmHelperBackend &&
-            KosEmu.emu.compileWasmLoop && (this.cpu?.mem || this.imageData)?.[end] === 0x75 ? 32 : 0,
+            KosEmu.emu.compileWasmLoop && codeBytes?.[end] === 0x75 ? 32 : 0,
           jitEnabled: !!(this.cpuBackend === "auto" && this.cpuWasmHelperBackend && KosEmu.emu.compileIntegerLoop),
           executions: 0,
           // Tiny blocks are cheaper to replay from the decoded JS plan.
@@ -1237,7 +1237,8 @@
             words: Uint32Array.from(words),
             wordCount: words.length >>> 0
           };
-          if (this.cacheBasicBlockWithPlan(entries, plan)) {
+          // Prewarming happens in load(), before the interpreter owns guest RAM.
+          if (this.cacheBasicBlockWithPlan(entries, plan, this.imageData)) {
             prepared += 1;
           }
         }

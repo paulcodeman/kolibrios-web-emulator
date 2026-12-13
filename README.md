@@ -117,6 +117,13 @@ requires WASM for the bundled FIREWORK integer blocks and CROWNSCR counted
 pixel loops, and requires execution through the generic IR in MOVBACK.
 It also checks 3DWAV parity with the JS interpreter.
 
+To sweep every bundled executable offline, run
+`node tools/autotest-bundled-launch-catalog.js` (or add `--backend=js`).
+The JSON-lines report separates window/frame output, normal exit, no
+window within the instruction budget, and errors. Add `--slices=240`
+and a full bundle path to retry a slow startup. This checks startup,
+not interactive features, hardware or networking.
+
 The desktop and benchmark accept an optional `cpuMHz` query parameter
 (integer 1 to 4294, default 2400). It sets the frequency reported to all
 guests in the page. Timer ticks and instruction budgets stay unchanged.
