@@ -159,6 +159,34 @@ for(const seed of [0,0x80000000,0xffffffff,0x10000001]) {
   }
 }
 
+// Copy packed BGR rows using a dword load and two narrow stores.
+for (const test of [
+  {src:0x4801,dst:0x6002,step:3,count:510,budget:2573,wasm:true},
+  {src:0x4805,dst:0x4806,step:3,count:177,budget:1901,wasm:true},
+  {src:0x5805,dst:0x6806,step:-3,count:211,budget:1832,wasm:true},
+  {src:0x4805,step:3,count:5,budget:18,tail:true}
+]) {
+  const addr=0x1000;
+  const bytes=[0x8b,0x08,0x89,0xcd,0xc1,0xe9,0x10,0x66,0x89,0x2b,0x88,0x4b,0x02,
+    0x83,0xc3,test.step&255,0x83,0xc0,test.step&255,0x4e,0x75,0xea,0xeb,0xfe];
+  function run(backend) {
+    const emu=create(backend);
+    const {mem,regs}=emu.cpu;
+    for(let i=0x4000;i<0x7000;i++) mem[i]=(Math.imul(i,93)^(i>>>2))&255;
+    mem.set(bytes,addr);
+    regs.set([test.src,5,7,test.tail ? mem.length-2 : test.dst,0x3500,11,test.count,17,addr,0x613]);
+    emu._perfCalibrated=true;
+    emu.maxInstructions=emu.backgroundMaxInstructions=test.budget;
+    emu.step();
+    return emu;
+  }
+  const auto=run("auto"),js=run("js");
+  compare(js,auto);
+  assert.equal(!!auto.wasmLoopIterations,!!test.wasm,JSON.stringify(test));
+  auto.stop();
+  js.stop();
+}
+
 // Follow a mixed x87/integer path across a conditional branch. Exercise
 // base-less SIB addressing, SAHF, a rounded integer store and a 64-bit store.
 for (const value of [-2.5, 0, 3.5]) {

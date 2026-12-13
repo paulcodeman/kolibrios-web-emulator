@@ -450,16 +450,25 @@
           emit(...put(op&3,constant(m)));
         }
         invalidate(op&3);
-      } else if (op===0x89 || op===0x8b || (op===0x66 && m===0x89) ||
+      } else if ((op===0x89 || op===0x8b) && m>=192) {
+        const dst=op===0x89 ? b : r, src=op===0x89 ? r : b;
+        pc++;
+        emit(GET,src,SET,dst);
+        if (dst!==src) invalidate(dst);
+      } else if (op===0x88 || op===0x89 || op===0x8b || (op===0x66 && m===0x89) ||
                  (op===0x0f && m===0xb6)) {
-        const size=op===0x66 ? 2 : op===0x0f ? 1 : 4;
-        if (size!==4) pc++;
+        const size=op===0x66 ? 2 : op===0x0f || op===0x88 ? 1 : 4;
+        if (op===0x66 || op===0x0f) pc++;
         const mod=mem[pc++], base=mod&7, reg=(mod>>3)&7;
-        const write=op===0x89 || op===0x66;
-        if (mod>=64 || base===4 || base===5 || !access(base,0,size,write)) return null;
-        if (write) emit(GET,base,GET,reg,size===2 ? 0x3b : 0x36,0,0);
+        if (mod>=128 || base===4 || (mod<64 && base===5)) return null;
+        const disp=mod>=64 ? view.getInt8(pc++) : 0;
+        const write=op===0x88 || op===0x89 || op===0x66;
+        if (!access(base,disp,size,write)) return null;
+        const address=disp===0 ? [GET,base] : [GET,base,...constant(disp),ADD];
+        if (write) emit(...address,...(size===1 ? byte(reg) : [GET,reg]),
+          size===1 ? 0x3a : size===2 ? 0x3b : 0x36,0,0);
         else {
-          emit(GET,base,size===1 ? 0x2d : 0x28,0,0,SET,reg);
+          emit(...address,size===1 ? 0x2d : 0x28,0,0,SET,reg);
           invalidate(reg);
         }
       } else if (op===0xa1) {
@@ -561,9 +570,11 @@
         pc++;
         const step=view.getInt8(pc++);
         advance(b,step);
-        emit(GET,b,...constant(step),ADD,SET,b);
+        // DEC/INC preserve carry from the previous ADD. Compare the
+        // wrapped result with its original unsigned operand.
+        emit(GET,b,...constant(step),ADD,0x22,TEMP,GET,b,0x49,SET,CF,GET,TEMP,SET,b);
         flags="";
-        carry=false;
+        carry=true;
       } else if (op===0x39 && m>=192) {
         pc++;
         emit(GET,b,SET,LEFT,GET,r,SET,RIGHT);
