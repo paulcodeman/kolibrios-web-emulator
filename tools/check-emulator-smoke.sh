@@ -8,6 +8,7 @@ node tools/autotest-easyshot.js --js
 node tools/autotest-easyshot.js
 node tools/autotest-syspanel.js --js
 node tools/autotest-syspanel.js
+node tools/autotest-wasm-loops.js
 node tools/autotest-demos.js --require-wasm --repeat=3 PLASMA
 node tools/autotest-demos.js --require-wasm FIREWORK
 node tools/autotest-demos.js --3d --require-wasm CROWNSCR
