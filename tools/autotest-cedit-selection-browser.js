@@ -54,9 +54,9 @@ async function testSelection(page, scenario) {
   await page.mouse.move(...point(scenario.from));
   await page.mouse.down();
   // CEdit deliberately waits ten centiseconds before extending a selection.
-  await page.waitForTimeout(140);
+  await page.waitForTimeout(250);
   await page.mouse.move(...target, {steps: 10});
-  await page.waitForTimeout(100);
+  await page.waitForTimeout(220);
   await page.mouse.up();
   await page.waitForTimeout(350);
   await page.keyboard.press("z");
@@ -80,12 +80,19 @@ async function main() {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${server.address().port}`;
     browser = await chromium.launch({executablePath: process.env.KOS_CHROMIUM || undefined, args: ["--no-sandbox", "--enable-unsafe-swiftshader"]});
-    const page = await browser.newPage({viewport: {width: 1100, height: 800}});
-    await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-    await page.goto(origin + "/launcher.html");
-    await page.waitForFunction(() => window.__app?.sessionManager?.processes
-      ?.some(p => p.displayReady && p.displayPath?.toUpperCase() === "/SYS/@TASKBAR"), null, {timeout: 25000});
-    for (const test of cases) await testSelection(page, test);
+    for (const test of cases) {
+      // Start each gesture with its own focused editor and unmodified file.
+      const page = await browser.newPage({viewport: {width: 1100, height: 800}});
+      try {
+        await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+        await page.goto(origin + "/launcher.html");
+        await page.waitForFunction(() => window.__app?.sessionManager?.processes
+          ?.some(p => p.displayReady && p.displayPath?.toUpperCase() === "/SYS/@TASKBAR"), null, {timeout: 25000});
+        await testSelection(page, test);
+      } finally {
+        await page.close();
+      }
+    }
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));
