@@ -135,6 +135,30 @@ for (const budget of [6121,9013,25013]) {
   js.stop();
 }
 
+// Chained short integer blocks as used by table lookups: check native
+// flag and partial-register behavior at every possible slice boundary.
+const fastIntegerBytes=[
+  [0x8d,0x54,0x1e,5], [0x8a,0x22], [0x0f,0xb6,0xcc], [0x0f,0xb7,0x3a],
+  [0x08,0xe0], [0x38,0xe0], [0x84,0xe0], [0x09,0xda], [0x85,0xda],
+  [0xd1,0xe5], [0x83,0xd0,0], [0xd1,0xed], [0x83,0xd7,0]
+];
+for(const seed of [0,0x80000000,0xffffffff,0x10000001]) {
+  const addr=0x1000;
+  for(let n=1;n<=fastIntegerBytes.length;n++){
+    const js=create("js"), auto=create("auto");
+    for(const emu of [js,auto]){
+      emu.cpu.mem.set(fastIntegerBytes.flat(),addr);
+      emu.cpu.regs.set([0xffff7f55,8,7,0x100,0x3500,seed,0x2430,17,addr,0x6d7]);
+      emu.cpu.view.setUint32(0x2535,0xa7fb80b7,true);
+    }
+    for(let i=0;i<n;i++) assert(js.executeBasicInstruction(js.cpu.regs[8]));
+    assert.equal(auto.executeHotPath(addr,n),n);
+    compare(js,auto);
+    auto.stop();
+    js.stop();
+  }
+}
+
 // Follow a mixed x87/integer path across a conditional branch. Exercise
 // base-less SIB addressing, SAHF, a rounded integer store and a 64-bit store.
 for (const value of [-2.5, 0, 3.5]) {

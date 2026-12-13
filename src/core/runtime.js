@@ -817,12 +817,28 @@
             regs[9]=(flags&~1)|(regs[9]&1);
             this.writeMem32(addr,value);
             next=pc+6;
-          } else if (op===0xc1 && m>=0xe0 && (m>>3)!==30) {
-            const shift=shared.shiftRotateJs(regs[m&7],mem[pc+2],32,(m>>3)&7,regs[9]);
+          } else if ((op===0xc1 || op===0xd1) && m>=224 && (m>>3)!==30) {
+            const shift=shared.shiftRotateJs(regs[m&7],op===0xd1 ? 1 : mem[pc+2],32,(m>>3)&7,regs[9]);
             if (!shift.ok) break;
             regs[m&7]=shift.result;
             regs[9]=shift.flags;
+            next=pc+(op===0xd1?2:3);
+          } else if (op===0x83 && m>=0xd0 && m<=0xd7 && mem[pc+2]===0) {
+            // ADC r32,0 is either ADD 1 or ADD 0; both give the exact flags.
+            const dst=m&7, a=regs[dst], c=regs[9]&1;
+            regs[9]=shared.updateAddFlags32Js(regs[9],a,c,a+c);
+            regs[dst]=a+c;
             next=pc+3;
+          } else if ((op===0x08 || op===0x38 || op===0x84) && m>=192) {
+            const d=m&7, r=(m>>3)&7, shift=d>=4 ? 8 : 0;
+            const a=(regs[d&3]>>>shift)&255, b=(regs[r&3]>>>(r>=4 ? 8:0))&255;
+            if(op===0x38) regs[9]=shared.updateSubFlags8Js(regs[9],a,b,a-b);
+            else {
+              const value=op===0x08 ? (a|b) : (a&b);
+              regs[9]=shared.updateLogicFlags8Js(regs[9],value);
+              if(op===0x08) regs[d&3]=(regs[d&3]&~(255<<shift))|(value<<shift);
+            }
+            next=pc+2;
           } else if (op===0xf7 && (m&0xf8)===0xf0 && !regs[2] && regs[m&7]) {
             const divisor=regs[m&7], dividend=regs[0];
             regs[0]=Math.floor(dividend/divisor);
@@ -842,14 +858,15 @@
               shared.updateSubFlags32Js(regs[9],a,b,result);
             if (op!==0x3d) regs[0]=result;
             next=pc+5;
-          } else if (op===0x89 || op===0x8b || op===0x39 || op===0x3b ||
-                     op===1 || op===3 || op===0x29 || op===0x2b || op===0x31 ||
-                     op===0x83 || (op===0x0f && m===0xaf)) {
-            const mul=op===0x0f;
-            const mod=mul ? mem[pc+2] : m;
+          } else if (op===0x89 || op===0x8b || op===0x39 || op===0x3b || op===0x8d || op===0x8a ||
+                     op===1 || op===3 || op===0x29 || op===0x2b || op===0x31 || op===0x09 || op===0x85 ||
+                     op===0x83 || (op===0x0f && (m===0xaf || m===0xb6 || m===0xb7))) {
+            const mul=op===0x0f && m===0xaf;
+            const zx=op===0x0f && !mul, byte=op===0x8a || (zx && m===0xb6);
+            const mod=op===0x0f ? mem[pc+2] : m;
             const r=(mod>>3)&7, b=mod&7;
             if (op===0x83 && r!==0 && r!==5 && r!==7) break;
-            next=pc+(mul?3:2);
+            next=pc+(op===0x0f?3:2);
             let addr=0;
             if (mod<192) {
               if (b===4) {
@@ -864,7 +881,25 @@
               if (mod>=128) { addr+=view.getInt32(next,true); next+=4; }
               else if (mod>=64) addr+=view.getInt8(next++);
               addr >>>= 0;
-              if (addr+4>mem.length) break;
+              if (op!==0x8d && addr+(byte?1:zx?2:4)>mem.length) break;
+            }
+            if (op===0x8d || zx || op===0x8a) {
+              if(op===0x8d) {
+                if(mod>=192) break;
+                regs[r]=addr;
+              } else {
+                const value=mod>=192 ? (byte ? ((regs[b&3]>>>(b>=4 ? 8 : 0))&255) : regs[b]&65535) :
+                  byte ? mem[addr] : view.getUint16(addr,true);
+                if (zx) regs[r]=value;
+                else {
+                  const shift=r>=4 ? 8 : 0;
+                  regs[r&3]=(regs[r&3]&~(255<<shift))|(value<<shift);
+                }
+              }
+              last=pc;
+              pc=next;
+              count++;
+              continue;
             }
             const rm=mod>=192 ? regs[b] : view.getUint32(addr,true);
             const destReg=op!==0x83 && !!(op&2);
@@ -878,14 +913,14 @@
             } else if (op===1 || op===3 || (op===0x83 && r===0)) {
               value=left+right;
               regs[9]=shared.updateAddFlags32Js(regs[9],left,right,value);
-            } else if (op===0x31) {
-              value=left^right;
+            } else if (op===0x31 || op===0x09 || op===0x85) {
+              value=op===0x31 ? left^right : op===0x09 ? left|right : left&right;
               regs[9]=shared.updateLogicFlags32Js(regs[9],value);
             } else if (op!==0x89 && op!==0x8b) {
               value=left-right;
               regs[9]=shared.updateSubFlags32Js(regs[9],left,right,value);
             }
-            if (op!==0x39 && op!==0x3b && !(op===0x83 && r===7)) {
+            if (op!==0x39 && op!==0x3b && op!==0x85 && !(op===0x83 && r===7)) {
               if (destReg) regs[r]=value;
               else if (mod>=192) regs[b]=value;
               else this.writeMem32(addr,value);
