@@ -5865,7 +5865,9 @@
           this.writeReg(REG.EAX, 1);
           return;
         }
-        this.memLimit = nextSize >>> 0;
+        for (const member of this.addressSpaceMembers || [this]) {
+          member.memLimit = nextSize >>> 0;
+        }
         this.writeReg(REG.EAX, 0);
       },
 

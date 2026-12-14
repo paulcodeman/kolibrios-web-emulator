@@ -1373,7 +1373,10 @@
         if (!this.cpu || !(this.cpu.mem instanceof Uint8Array)) {
           return null;
         }
+        if (!this.addressSpaceMembers) this.addressSpaceMembers = new Set([this]);
         return {
+          heapState: this.heapState,
+          addressSpaceMembers: this.addressSpaceMembers,
           sharedMem: this.cpu.mem,
           sharedView: this.cpu.view instanceof DataView ? this.cpu.view : null,
           memLimit: this.memLimit >>> 0,
@@ -2554,17 +2557,22 @@
         }
         const nextMem = this.allocateGuestMemory(nextSize);
         nextMem.set(this.cpu.mem);
-        if (this.wasmLoopCompiles || this.wasmBlockCompiles) {
-          this.clearBasicBlockCache();
-          this.wasmLoopCompiles = 0;
-          this.wasmBlockCompiles = 0;
+        const nextView = new DataView(nextMem.buffer, nextMem.byteOffset, nextMem.byteLength);
+        const nextU32 = new Uint32Array(nextMem.buffer, nextMem.byteOffset, nextMem.byteLength >>> 2);
+        for (const member of this.addressSpaceMembers || [this]) {
+          if (!member.cpu) continue;
+          if (member.wasmLoopCompiles || member.wasmBlockCompiles) {
+            member.clearBasicBlockCache();
+            member.wasmLoopCompiles = 0;
+            member.wasmBlockCompiles = 0;
+          }
+          member._lastMemBlock = null;
+          member._memBlockCache.fill(null);
+          member.cpu.mem = nextMem;
+          member.cpu.view = nextView;
+          member.cpu.u32 = nextU32;
+          member.memLimit = nextSize >>> 0;
         }
-        this._lastMemBlock = null;
-        this._memBlockCache.fill(null);
-        this.cpu.mem = nextMem;
-        this.cpu.view = new DataView(nextMem.buffer);
-        this.cpu.u32 = new Uint32Array(nextMem.buffer);
-        this.memLimit = nextSize >>> 0;
         if (this.heapEnabled) {
           this.heapLowSize = Math.max(0, nextSize - (this.heapLowBase >>> 0)) >>> 0;
           this.heapSize = this.heapLowSize >>> 0;

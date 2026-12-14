@@ -8,6 +8,7 @@ node tools/autotest-x87-special-values.js
 node tools/autotest-float-run.js
 node tools/autotest-cedit-bundled.js
 node tools/autotest-mouse-event-buffer.js
+node tools/autotest-shared-address-space.js
 node tools/autotest-easyshot.js --js
 node tools/autotest-easyshot.js
 node tools/autotest-syspanel.js --js

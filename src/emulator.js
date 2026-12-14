@@ -3486,6 +3486,23 @@ function shouldPreferWasmSimpleBlock(plan, entryCount) {
 }
 
 
+function createProcessHeap() {
+  return {
+    heapEnabled: false,
+    heapBase: 0,
+    heapSize: 0,
+    heapTop: 0,
+    heapLowBase: 0,
+    heapLowSize: 0,
+    heapLowTop: 0,
+    heapHighBase: 0,
+    heapHighSize: 0,
+    heapHighTop: 0,
+    heapAllocs: new Map(),
+    heapFreeBlocks: []
+  };
+}
+
 class Emulator {
   constructor(surface, log, options) {
     const opts = options || {};
@@ -3564,19 +3581,9 @@ class Emulator {
     this.eventMask = 0x7;
     this.lastTimerEventAt = 0;
     this.tscBase = 0;
-    this.heapEnabled = false;
-    this.heapBase = 0;
-    this.heapSize = 0;
-    this.heapTop = 0;
-    this.heapLowBase = 0;
-    this.heapLowSize = 0;
-    this.heapLowTop = 0;
-    this.heapHighBase = 0;
-    this.heapHighSize = 0;
-    this.heapHighTop = 0;
+    this.heapState = createProcessHeap();
+    this.addressSpaceMembers = null;
     this.stackBase = 0;
-    this.heapAllocs = new Map();
-    this.heapFreeBlocks = [];
     this.unknownPorts = new Set();
     this.lastImageHash = null;
     this.lastPaletteHash = null;
@@ -3845,16 +3852,9 @@ class Emulator {
     this.pendingHostFsMutation = null;
     this.resourceWaitDeadline = 0;
     this.waitEventDeadlineAt = 0;
-    this.heapEnabled = false;
-    this.heapBase = 0;
-    this.heapSize = 0;
-    this.heapTop = 0;
-    this.heapLowBase = 0;
-    this.heapLowSize = 0;
-    this.heapLowTop = 0;
-    this.heapHighBase = 0;
-    this.heapHighSize = 0;
-    this.heapHighTop = 0;
+    if (this.addressSpaceMembers) this.addressSpaceMembers.delete(this);
+    this.addressSpaceMembers = null;
+    this.heapState = createProcessHeap();
     this.stackBase = 0;
     this.processReservedSize = 0;
     this.lastImageHash = null;
@@ -3922,8 +3922,6 @@ class Emulator {
   }
 
   resetResourceState() {
-    this.heapAllocs.clear();
-    this.heapFreeBlocks.length = 0;
     this.hostCallStubs.clear();
     this.loadedHostLibraries.clear();
     this.loadedDllLibraries.clear();
@@ -4188,6 +4186,8 @@ class Emulator {
       return;
     }
     this.stopEventEmitted = true;
+    if (this.addressSpaceMembers) this.addressSpaceMembers.delete(this);
+    this.addressSpaceMembers = null;
     this.releasePcmBuffers();
     if (typeof this.onStopped === "function") {
       try {
@@ -4293,6 +4293,11 @@ class Emulator {
       }
       if (threadLaunch.threadPriority !== undefined) {
         this.threadPriority = threadLaunch.threadPriority & 0xff;
+      }
+      if (threadLaunch.heapState && threadLaunch.addressSpaceMembers instanceof Set) {
+        this.heapState = threadLaunch.heapState;
+        this.addressSpaceMembers = threadLaunch.addressSpaceMembers;
+        this.addressSpaceMembers.add(this);
       }
       this.threadLaunchSpec = null;
       this.log(`Mapped shared ${formatBytes(this.memLimit)}; entry=0x${entry.toString(16)} stack=0x${stack.toString(16)}`);
@@ -4456,6 +4461,13 @@ class Emulator {
 }
 
   installCoreAccess(Emulator, { REG, formatHex });
+  // Threads share allocator metadata as well as linear memory.
+  for (const key of Object.keys(createProcessHeap())) {
+    Object.defineProperty(Emulator.prototype, key, {
+      get() { return this.heapState[key]; },
+      set(value) { this.heapState[key] = value; }
+    });
+  }
   installEmulatorHost(Emulator, {
     REG,
     formatBytes,
