@@ -153,8 +153,8 @@
 
   function readX87SinCosResult(exports) {
     return {
-      sin: Number(exports.get_x87_sincos_last_sin?.() || 0),
-      cos: Number(exports.get_x87_sincos_last_cos?.() || 0)
+      sin: Number(exports.get_x87_sincos_last_sin?.() ?? 0),
+      cos: Number(exports.get_x87_sincos_last_cos?.() ?? 0)
     };
   }
 

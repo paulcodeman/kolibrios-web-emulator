@@ -146,10 +146,7 @@
     const read16 = [0x2f,0,0], read32 = [0x28,0,0], readFloat = [0x2a,0,0,0xbb];
     const write16 = [0x3b,0,0], write8 = [0x3a,0,0];
     const sin = 0, cos = 1, round = 2;
-    // Match fpuSet's "value || 0" for NaN and signed zero. Adding
-    // positive zero canonicalizes -0, then select zero for unordered values.
-    const zero = [0x44,0,0,0,0,0,0,0,0];
-    const setST = [...zero, 0xa0, 0x22, ST, ...zero, GET, ST, GET, ST, 0x61, 0x1b, SET, ST];
+    const setST = [SET, ST];
     // No instruction in this subset consumes flags. Only carry survives
     // the final DEC. A final CMP overwrites all arithmetic flags.
     const last = entries[entries.length - 1].addr;
@@ -329,10 +326,7 @@
     const one = [0x44,0,0,0,0,0,0,240,63];
     const byte = i => [GET,i&3,...constant(i<4 ? 0 : 8),0x76,...constant(255),AND];
     const put = (i,value) => [GET,i,...constant(-256),AND,...value,...constant(255),AND,OR,SET,i];
-    const fpSet = slot => {
-      // Match the interpreter's normalization of negative zero and NaN.
-      emit(...zero,0xa0,0x22,slot,...zero,GET,slot,GET,slot,0x61,0x1b,SET,slot);
-    };
+    const fpSet = slot => emit(SET,slot);
     const f64 = value => {
       const buf=new DataView(new ArrayBuffer(8));
       buf.setFloat64(0,value,true);
@@ -901,9 +895,8 @@
     // keeping even unused guest slots and the status word reproducible.
     const fpZero=[...constant(0),0xb7];
     const requireSlot = i => [GET,SIZE,...constant(i),0x4d,...trap];
-    const normalize = value => [...value,0x22,FT,...fpZero,GET,FT,0x99,...fpZero,0x64,0x1b];
     function fpPush(value) {
-      const out=[...normalize(value),SET,FT];
+      const out=[...value,SET,FT];
       for (let i=7;i>0;i--) out.push(GET,FP+i-1,SET,FP+i);
       return [...out,GET,FT,SET,FP,GET,TOP,...constant(7),ADD,...constant(7),AND,SET,TOP,
         GET,SIZE,GET,SIZE,...constant(8),0x49,ADD,SET,SIZE];
@@ -926,7 +919,7 @@
         if (m<0xc8) return [...requireSlot(b),...fpPush(reg(FP+b))];
         if (m===0xe8 || m===0xee) return fpPush([...constant(m===0xe8 ? 1 : 0),0xb7]);
         const unary={0xe0:0x9a,0xe1:0x99,0xfa:0x9f}[m];
-        return unary ? [...requireSlot(0),...normalize([GET,FP,unary]),SET,FP] : null;
+        return unary ? [...requireSlot(0),GET,FP,unary,SET,FP] : null;
       }
       if (rm.addr && [0xd9,0xdf,0xdb].includes(op)) {
         const w=op===0xdf ? 2 : 4;
@@ -945,12 +938,12 @@
       if (r===2 && !popping) {
         return [...guard,...rhs,SET,FT,GET,SW,...constant(~0x4500),AND,
           ...constant(0x100),...constant(0x4000),...constant(0),GET,FP,GET,FT,0x61,0x1b,
-          GET,FP,GET,FT,0x63,0x1b,...constant(0x4500),GET,FT,GET,FT,0x61,0x1b,OR,SET,SW];
+          GET,FP,GET,FT,0x63,0x1b,...constant(0x4500),GET,FP,GET,FP,0x61,GET,FT,GET,FT,0x61,AND,0x1b,OR,SET,SW];
       }
       const alu={0:0xa0,1:0xa2,4:0xa1,5:0xa1,6:0xa3,7:0xa3}[r];
       if (!alu || (popping && r>1)) return null;
       const args=r===5 || r===7 ? [...rhs,GET,FP] : [GET,FP,...rhs];
-      return [...guard,...normalize([...args,alu]),SET,FP+(popping ? b : 0),...(popping ? pop : [])];
+      return [...guard,...args,alu,SET,FP+(popping ? b : 0),...(popping ? pop : [])];
     }
     while (pc<after || returns.length) {
       if (pc<0 || pc+15>mem.length || ins.length>=512) return null;

@@ -1020,8 +1020,8 @@
               if (kind === 0 && size < 8) {
                 top = (top+7)&7;
                 fpu[top] = short ? cpu.view.getInt16(addr,true) :
-                  wide ? cpu.view.getFloat64(addr,true) || 0 :
-                  op === 0xdb ? cpu.view.getInt32(addr,true) : cpu.view.getFloat32(addr,true) || 0;
+                  wide ? cpu.view.getFloat64(addr,true) :
+                  op === 0xdb ? cpu.view.getInt32(addr,true) : cpu.view.getFloat32(addr,true);
                 size++;
               } else if (size && (kind === 2 || kind === 3)) {
                 if (wide) this.writeMemFloat64(addr,a);
@@ -1064,26 +1064,26 @@
               let value = m === 0xe8 ? 1 : m === 0xeb ? Math.PI : m === 0xee ? 0 : b;
               if (m === 0xfb) {
                 const pair = x87SinCos(a);
-                fpu[top] = pair.sin || 0;
+                fpu[top] = pair.sin;
                 value = pair.cos;
               }
               top = (top+7)&7;
-              fpu[top] = value || 0;
+              fpu[top] = value;
               size++;
             } else if (m < 0xd0 && idx < size) {
               fpu[top] = b;
               fpu[slot] = a;
-            } else if (m === 0xe0 && size) fpu[top] = -a || 0;
-            else if (m === 0xe1 && size) fpu[top] = Math.abs(a) || 0;
+            } else if (m === 0xe0 && size) fpu[top] = -a;
+            else if (m === 0xe1 && size) fpu[top] = Math.abs(a);
             else if (m === 0xe4 && size) this.fpuCompareValues(a,0);
-            else if (m === 0xf8 && size>=2) fpu[top] = x87Fprem(a,fpu[(top+1)&7]) || 0;
-            else if (m === 0xfc && size) fpu[top] = roundTiesToEven(a) || 0;
-            else if (m === 0xfe && size) fpu[top] = x87Sin(a) || 0;
-            else if (m === 0xff && size) fpu[top] = x87Cos(a) || 0;
-            else if (m === 0xfa && size) fpu[top] = x87Sqrt(a) || 0;
+            else if (m === 0xf8 && size>=2) fpu[top] = x87Fprem(a,fpu[(top+1)&7]);
+            else if (m === 0xfc && size) fpu[top] = roundTiesToEven(a);
+            else if (m === 0xfe && size) fpu[top] = x87Sin(a);
+            else if (m === 0xff && size) fpu[top] = x87Cos(a);
+            else if (m === 0xfa && size) fpu[top] = x87Sqrt(a);
             else if (m === 0xf3 && size>=2) {
               const second = (top+1)&7;
-              fpu[second] = x87Atan2(fpu[second],a) || 0;
+              fpu[second] = x87Atan2(fpu[second],a);
               fpu[top] = 0;
               top = second;
               size--;
@@ -1110,11 +1110,11 @@
             else if (kind === 7) value = b/a;
             else break;
             if (op === 0xde && m >= 192) {
-              fpu[slot] = value || 0;
+              fpu[slot] = value;
               fpu[top] = 0;
               top = (top+1)&7;
               size--;
-            } else fpu[top] = value || 0;
+            } else fpu[top] = value;
           } else break;
           last = pc;
           pc += len;
@@ -1162,7 +1162,7 @@
           return;
         }
         const slot = (this.cpu.fpuTop + idx) & 7;
-        this.cpu.fpu[slot] = Number(value) || 0;
+        this.cpu.fpu[slot] = Number(value);
         if (idx >= this.cpu.fpuSize) {
           const size = this.cpu.fpuSize | 0;
           for (let i = size; i < idx; i += 1) {
@@ -1194,7 +1194,7 @@
         }
         const fpu = this.cpu.fpu;
         const size = this.cpu.fpuSize | 0;
-        const v = Number(value) || 0;
+        const v = Number(value);
         this.cpu.fpuTop = (this.cpu.fpuTop + 7) & 7;
         fpu[this.cpu.fpuTop] = v;
         this.cpu.fpuSize = size < 8 ? (size + 1) : 8;
