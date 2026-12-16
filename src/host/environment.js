@@ -2426,7 +2426,8 @@
           }
           return {
             errorCode: result && result.errorCode !== undefined ? (result.errorCode >>> 0) : 0,
-            written: result && result.written !== undefined ? (result.written >>> 0) : 0
+            written: result && result.written !== undefined ? (result.written >>> 0) : 0,
+            memoryOnly: result?.memoryOnly === true
           };
         } catch (err) {
           this.log(`File mutation provider error for '${resolvedPath}' (${op}): ${err}`);

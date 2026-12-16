@@ -74,6 +74,13 @@ test("dbgboard renders messages from the debug board queue", async ({ page }, te
       return null;
     }
     window.__dbgboardPid = process.pid >>> 0;
+    window.__boardFileYields = 0;
+    const emulator = process.emulator;
+    const requestYield = emulator.requestYield;
+    emulator.requestYield = function (delay, mode, options) {
+      if (mode === "host-fs") window.__boardFileYields += 1;
+      return requestYield.call(this, delay, mode, options);
+    };
     return { pid: process.pid >>> 0 };
   });
 
@@ -97,9 +104,17 @@ test("dbgboard renders messages from the debug board queue", async ({ page }, te
   expect(before.pid).toBeGreaterThan(0);
   expect(before.nonBlack).toBeGreaterThan(12);
 
-  await page.evaluate(() => {
-    window.__app.sessionManager.writeDebugBoardMessage("I: dbgboard test message\r\n");
-  });
+  await page.waitForFunction(() => window.__app.sessionManager.debugBoardState.size === 0);
+  const message = Array.from({ length: 10 }, (_, i) => `BOARD TEST ${i} 0123456789\r\n`).join("");
+  await page.evaluate((message) => {
+    window.__boardFileYields = 0;
+    window.__app.sessionManager.writeDebugBoardMessage(message);
+  }, message);
+  await page.waitForFunction((message) => {
+    const bytes = window.__app.getFileProvider()("/tmp0/1/BOARDLOG.TXT");
+    return bytes && new TextDecoder().decode(bytes).includes(message);
+  }, message, { timeout: 10000 });
+  expect(await page.evaluate(() => window.__boardFileYields)).toBe(0);
 
   await page.waitForFunction((initialHash) => {
     const state = typeof window.__readDbgboardState === "function" ? window.__readDbgboardState() : null;

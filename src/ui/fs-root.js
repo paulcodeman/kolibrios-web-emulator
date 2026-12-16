@@ -736,7 +736,7 @@
         updateStats();
         queuePersist();
       }
-      return { errorCode: 0, written: patch.length >>> 0 };
+      return { errorCode: 0, written: patch.length >>> 0, memoryOnly: !persistChanges };
     }
 
     function setEndOfFileAt(targetAccessors, kpath, options, persistChanges) {

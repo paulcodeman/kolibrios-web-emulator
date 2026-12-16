@@ -5533,7 +5533,11 @@
         const result = asyncResult || this.writeExistingHostFile(path, offset, data);
         this.writeReg(REG.EAX, result.errorCode >>> 0);
         this.writeReg(REG.EBX, result.errorCode ? 0 : (result.written >>> 0));
-        this.yieldForSuccessfulFileMutation(result);
+        // In-memory writes have no host I/O to wait for. Keep the
+        // normal CPU timeslice instead of forcing a separate slice per write.
+        if (!result.memoryOnly) {
+          this.yieldForSuccessfulFileMutation(result);
+        }
       },
 
       sysFileSetEnd(infoPtr, encoded) {
