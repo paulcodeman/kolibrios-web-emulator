@@ -1087,6 +1087,24 @@ body.launcher-page .launcher-workspace::before {
   white-space: nowrap;
 }
 
+.workspace-touch-navbar {
+  gap: 6px;
+  padding-inline: 8px;
+}
+
+.workspace-touch-mode {
+  flex: 0 0 auto;
+  min-height: 44px;
+  max-width: 76px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding-inline: 4px;
+  font: inherit;
+  font-size: 13px;
+}
+
 .workspace-mobile-keyboard {
   flex: 0 0 44px;
   min-height: 44px;

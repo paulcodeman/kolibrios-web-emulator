@@ -227,9 +227,12 @@ On the browser desktop and in application windows, tap for a left click, hold
 still for about half a second for a right click, and drag with one finger as
 you would with the left mouse button held down. Move two fingers together to
 scroll horizontally or vertically in applications that accept the mouse wheel.
-The bundled Tetris uses one-finger swipes for the arrow keys automatically.
-Short swipes work without a special URL. Taps still click its buttons, and
-swipes outside the game keep normal pointer controls. On touch devices, the
+On touch devices, the navbar's gesture selector applies to the active
+program and remembers its choice. **Mouse** uses a one-finger drag and
+two-finger scrolling. **Arrows** turns a one-finger swipe into a direction
+key. **Both** keeps the one-finger pointer and uses two fingers moving
+together for arrows. **Auto** retains program defaults (arrows in Tetris,
+mouse elsewhere). Taps continue to click buttons. On touch devices, the
 keyboard button next to the site name requests the phone's system keyboard
 for the active guest window. Text input uses the guest's CP866 character
 set; keep using swipes for games if the system keyboard has no arrow keys. Use `?touch=arrows` to force arrow swipes for other keyboard games, or

@@ -19,11 +19,12 @@
   const TOUCH_LONG_PRESS_RELEASE_DELAY_MS = 18;
   const TOUCH_LONG_PRESS_MOVE_TOLERANCE = 10;
   const TOUCH_WHEEL_STEP_PX = 24;
-  const TOUCH_ARROW_APPS = new Set(["/sys/games/tetris"]);
   const GAME_TOUCH_SWIPE_MIN_DISTANCE = 18;
+  const TOUCH_GESTURE_MODES = ["auto", "mouse", "arrows", "both"];
+  const TOUCH_GESTURE_STORAGE_KEY = "kolibrios.workspace.touchByProgram";
 
-  function usesGameTouchArrows(process) {
-    return !!process && TOUCH_ARROW_APPS.has(process.processPath.toLowerCase());
+  function touchProgramKey(process) {
+    return process?.processPath.toLowerCase() || "";
   }
   const CASCADE_STEP_X = 28;
   const CASCADE_STEP_Y = 24;
@@ -396,6 +397,10 @@
     const second = touches[0].identifier === primaryId ? touches[1] : touches[0];
     return {
       secondId: second.identifier,
+      primaryX: primary.clientX,
+      primaryY: primary.clientY,
+      secondX: second.clientX,
+      secondY: second.clientY,
       x: (primary.clientX + second.clientX) / 2,
       y: (primary.clientY + second.clientY) / 2
     };
@@ -1534,10 +1539,9 @@
       this.touchPrimaryStartClientX = touch.clientX | 0;
       this.touchPrimaryStartClientY = touch.clientY | 0;
       this.touchDeferredCapture = false;
-      const arrowMode = this.manager.touchArrowMode ||
-        (!this.manager.touchPointerMode && usesGameTouchArrows(this));
+      this.touchGestureMode = this.manager.getTouchGestureMode(this);
       this.touchSwipeEligible =
-        arrowMode &&
+        this.touchGestureMode === "arrows" &&
         !this.rolledUp &&
         !this.stopped &&
         !this.hitTestResize(pointer.x, pointer.y) &&
@@ -1572,8 +1576,8 @@
         (this.touchSwipeLastX - this.touchSwipeStartX) | 0,
         (this.touchSwipeLastY - this.touchSwipeStartY) | 0,
         Date.now() - (this.touchSwipeStartMs || 0),
-        !!allowLongHold || usesGameTouchArrows(this),
-        usesGameTouchArrows(this) ? GAME_TOUCH_SWIPE_MIN_DISTANCE : TOUCH_SWIPE_MIN_DISTANCE
+        !!allowLongHold || touchProgramKey(this) === "/sys/games/tetris",
+        touchProgramKey(this) === "/sys/games/tetris" ? GAME_TOUCH_SWIPE_MIN_DISTANCE : TOUCH_SWIPE_MIN_DISTANCE
       );
     }
 
@@ -1830,9 +1834,41 @@
       this.releaseTouchSwipeMouse(event, {clientX: pair.x, clientY: pair.y});
       this.releaseVirtualKey(this.touchSwipeHeldKey);
       this.touchSwipeHeldKey = "";
+      const bounds = this.getClientBounds();
+      const primary = this.getPointerInfo({clientX:pair.primaryX,clientY:pair.primaryY});
+      const second = this.getPointerInfo({clientX:pair.secondX,clientY:pair.secondY});
+      pair.gameArrows = this.touchGestureMode === "both" &&
+        pointInRect(primary.x, primary.y, bounds) && pointInRect(second.x, second.y, bounds);
+      pair.arrowSent = false;
       this.touchScroll = pair;
       event.preventDefault();
       return true;
+    }
+
+    handleTwoFingerGameSwipe(event) {
+      const start = this.touchScroll;
+      if (start.arrowSent) return;
+      if (event.touches.length > 2) {
+        start.arrowSent = true;
+        return;
+      }
+      const pair = findScrollPair(event, this.activeTouchId);
+      if (!pair || pair.secondId !== start.secondId) return;
+      const direction = resolveSwipeDirection(pair.x - start.x, pair.y - start.y,
+        0, true, GAME_TOUCH_SWIPE_MIN_DISTANCE);
+      if (!direction) return;
+      const horizontal = direction === "ArrowLeft" || direction === "ArrowRight";
+      const sign = direction === "ArrowLeft" || direction === "ArrowUp" ? -1 : 1;
+      const a = horizontal ? pair.primaryX - start.primaryX : pair.primaryY - start.primaryY;
+      const b = horizontal ? pair.secondX - start.secondX : pair.secondY - start.secondY;
+      // Both fingers must move together. A pinch or one stationary finger
+      // must not steer the game. Hold one arrow until either finger lifts.
+      const minTravel = GAME_TOUCH_SWIPE_MIN_DISTANCE / 2;
+      if (sign * a < minTravel || sign * b < minTravel) return;
+      if (this.pressVirtualKey(direction)) {
+        this.touchSwipeHeldKey = direction;
+        start.arrowSent = true;
+      }
     }
 
     handleTouchStart(event) {
@@ -2086,6 +2122,11 @@
         return;
       }
       if (this.touchScroll || this.beginTouchScroll(event)) {
+        if (this.touchScroll.gameArrows) {
+          this.handleTwoFingerGameSwipe(event);
+          event.preventDefault();
+          return;
+        }
         const wheel = getTouchWheelDelta(event, this.activeTouchId, this.touchScroll);
         if (wheel && (wheel.wheelX || wheel.wheelY)) {
           this.forwardMouseEvent(createSyntheticPointerEvent(event, wheel, 0), 0, 0, false, wheel.wheelX, wheel.wheelY);
@@ -2553,6 +2594,18 @@
       const touchMode = new URLSearchParams(window.location.search).get("touch");
       this.touchArrowMode = touchMode === "arrows";
       this.touchPointerMode = touchMode === "mouse";
+      this.touchGestureModes = new Map();
+      try {
+        const saved = JSON.parse(localStorage.getItem(TOUCH_GESTURE_STORAGE_KEY) || "[]");
+        if (Array.isArray(saved)) for (const pair of saved) {
+          if (Array.isArray(pair) && typeof pair[0] === "string" &&
+              TOUCH_GESTURE_MODES.includes(pair[1]) && pair[1] !== "auto") {
+            this.touchGestureModes.set(pair[0], pair[1]);
+          }
+        }
+      } catch {
+        // A storage-restricted browser still allows session-only preferences.
+      }
       this.desktopTouchId = null;
       this.desktopTouchScroll = null;
       this.desktopTouchClientX = 0;
@@ -2592,6 +2645,7 @@
       this.renderDesktopBackground();
       this.presentDesktopSurface();
       this.installMobileKeyboard();
+      this.installTouchGestureSelector();
     }
 
     resetSystemState(options) {
@@ -5360,6 +5414,54 @@
       return resized;
     }
 
+    getTouchGestureMode(process) {
+      if (this.touchArrowMode) return "arrows";
+      if (this.touchPointerMode) return "mouse";
+      const path = touchProgramKey(process);
+      return this.touchGestureModes.get(path) ||
+        (path === "/sys/games/tetris" ? "arrows" : "mouse");
+    }
+
+    installTouchGestureSelector() {
+      const brand = document.querySelector(".navbar .navbar-brand");
+      if (!brand || !navigator.maxTouchPoints) return;
+      brand.parentElement.classList.add("workspace-touch-navbar");
+      const select = document.createElement("select");
+      select.className = "workspace-touch-mode";
+      select.setAttribute("aria-label", "Touch controls for active program");
+      for (const [mode, label] of [
+        ["auto", "Auto"], ["mouse", "Mouse"], ["arrows", "Arrows"], ["both", "Both"]
+      ]) {
+        select.add(new Option(label, mode));
+      }
+      this.updateTouchGestureSelector = () => {
+        const current = this.getActiveProcess();
+        const key = touchProgramKey(current);
+        const forced = this.touchArrowMode || this.touchPointerMode;
+        select.disabled = forced || !key || !current.displayReady ||
+          current.stopped || current.minimized || current.rolledUp;
+        select.value = forced ? this.getTouchGestureMode(current) :
+          this.touchGestureModes.get(key) || "auto";
+        select.title = key ? "Touch gestures: " + basenameKosPath(key) : "Touch gestures";
+      };
+      select.addEventListener("change", () => {
+        const current = this.getActiveProcess();
+        const key = touchProgramKey(current);
+        if (!key || select.disabled || !TOUCH_GESTURE_MODES.includes(select.value)) return;
+        if (select.value === "auto") this.touchGestureModes.delete(key);
+        else this.touchGestureModes.set(key, select.value);
+        try {
+          localStorage.setItem(TOUCH_GESTURE_STORAGE_KEY, JSON.stringify([...this.touchGestureModes]));
+        } catch {
+          // Keep the new setting for this running session.
+        }
+      });
+      const keyboardButton = brand.nextElementSibling;
+      if (keyboardButton?.classList.contains("workspace-mobile-keyboard")) keyboardButton.after(select);
+      else brand.after(select);
+      this.updateTouchGestureSelector();
+    }
+
     installMobileKeyboard() {
       const brand = document.querySelector(".navbar .navbar-brand");
       if (!brand || !navigator.maxTouchPoints) return;
@@ -5492,6 +5594,7 @@
     onProcessVisualStateChanged() {
       this.syncDesktopSize();
       this.updateMobileKeyboard?.();
+      this.updateTouchGestureSelector?.();
       if (typeof this.app.updateSessionState === "function") {
         this.app.updateSessionState();
       }
