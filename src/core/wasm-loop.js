@@ -1115,6 +1115,12 @@
             test="shift";
             bytes=[...read(rm),...constant((n&31)-1),0x76,...constant(1),AND,SET,ST,...bytes];
           }
+        } else if (!prefix && (op===0x19 || op===0x1b) && rm.dst===r && ins.at(-1)?.test==="shift") {
+          // SBB r,r consumes the carry saved by the preceding SHR.
+          // Its output flags are not materialized: exits and conditional
+          // branches already require their own recognized flag producer.
+          test="carryMask";
+          bytes=[...constant(0),GET,ST,SUB,SET,r];
         } else if (op===0x85 || op===0xf7 && !r) {
           bytes=[...read(rm,width),...(op===0x85 ? reg(r) : constant(imm(width))),AND,SET,LEFT,...constant(0),SET,RIGHT];
           test="zero";
@@ -1244,7 +1250,8 @@
         continue;
       }
       const to=sites.indexOf(op.jump);
-      if (to<0 || to===i || (ins[to].jump!==null && ins[to].bytes.length && !(counted && to===ins.length-1))) return null;
+      if (to<0 || to===i || ins[to].test==="carryMask" ||
+          (ins[to].jump!==null && ins[to].bytes.length && !(counted && to===ins.length-1))) return null;
       leaders.add(to);
       leaders.add(i+1);
       if (to>i) labels.add(to);

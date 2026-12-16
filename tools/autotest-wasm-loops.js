@@ -660,6 +660,61 @@ if (WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,5,5,2,0,1,0,1]))) 
   }
 }
 
+// A common bitmap expansion: each source bit selects an 8-bit value.
+{
+  const addr = 0x1600, source = 0x3000, dest = 0x4400, rows = 96;
+  const body = [0x8b, 0x0a]; // mov ecx,[edx]
+  for (let bit = 0; bit < 8; bit++) {
+    body.push(0xd1, 0xe9); // shr ecx,1
+    // Both encodings of SBB EAX,EAX must consume the shift's carry.
+    body.push(bit % 2 ? 0x1b : 0x19, 0xc0, 0x21, 0xd8, 0x01, 0xe8);
+    body.push(0x88, 0x47, bit); // mov [edi+bit],al
+  }
+  body.push(0x83,0xc7,16, 0x83,0xc2,4, 0x81,0xfa);
+  const limit = source + 4*rows;
+  body.push(limit&255, limit>>>8, 0, 0);
+  const end = addr + body.length;
+  body.push(0x72, 256-body.length-2, 0xeb, 0xfe);
+
+  function bitmap(backend, budget) {
+    const emu = create(backend);
+    const {mem,regs,view} = emu.cpu;
+    for (let i=0;i<rows;i++) view.setUint32(source+4*i, ((i*613)^(i<<31))>>>0,true);
+    mem.fill(0xcc,dest,dest+16*rows);
+    mem.set(body,addr);
+    regs.set([3,5,source,0xffffffda,0x5100,0x129,0,dest,addr,0xad7]);
+    emu._perfCalibrated = true;
+    emu.maxInstructions = emu.backgroundMaxInstructions = budget;
+    emu.step();
+    assert(emu.running);
+    return emu;
+  }
+  for (const budget of [4096, 4523, 4250, 5333, 9400]) {
+    const js = bitmap("js",budget), auto = bitmap("auto",budget);
+    compare(js,auto);
+    assert(auto.basicBlockCache.get(addr)?.wasmLoop, "bit expansion should compile as a loop");
+    if (budget===9400) {
+      assert(auto.wasmLoopIterations>0,"compiled bit expansion should actually execute");
+      for (let row=0;row<rows;row++) {
+        const word = auto.cpu.view.getUint32(source+4*row,true);
+        const expected = Uint8Array.from({length:16},(_,col)=>col>7 ? 0xcc : (word>>>col)&1 ? 3 : 0x29);
+        assert.deepEqual(auto.cpu.mem.slice(dest+16*row,dest+16*(row+1)),expected);
+      }
+      const {mem,regs}=auto.cpu;
+      const run=auto.basicBlockCache.get(addr).wasmLoop;
+      regs[8]=addr; regs[2]=source; regs[7]=mem.length-23;
+      const before=mem.slice(-23), beforeRegs=regs.slice();
+      assert.equal(run(20000),0,"fault must fall back with no partial writes");
+      assert.deepEqual(mem.slice(-23),before);
+      assert.deepEqual(regs,beforeRegs);
+    }
+    js.stop();
+    auto.stop();
+  }
+}
+
+console.log("PASS carry-mask bitmap loops: guest registers, palette bytes, budgets and rollback");
+
 const grown = loop("auto", [0x40,0x49], 1500);
 assert(grown.wasmLoopIterations > 0);
 const oldLoop = grown.basicBlockCache.get(0x1000).wasmLoop;

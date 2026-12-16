@@ -718,7 +718,7 @@
         const block = this.basicBlockCache.get(start);
         // A direct CALL terminates a block, so a loop starting with one
         // has no normal cache entry. The compiler can still inline it.
-        let indexedFillProbe = false;
+        let indexedFillProbe = false, carryMaskProbe = false;
         if (!block) {
           if (this.cpu.mem[start]!==0xe8 || this.callLoopCache.has(start) ||
               this.noteBasicBlockHotness(start)!==64) return;
@@ -728,7 +728,20 @@
           // Try the cheap indexed-fill recognizer once before this code
           // can be taken over by warmed straight-line blocks.
           indexedFillProbe = remaining === 32 && end-start === 34;
-          if (remaining !== 0 && !indexedFillProbe) return;
+          // A hot decoded block can take over before a wide unrolled
+          // bit-expansion loop reaches the normal back-edge threshold.
+          if (remaining === 32 && end-start >= 64 && this.cpu.mem[end] === 0x72) {
+            const mem = this.cpu.mem;
+            for (let pc=start;pc<start+12;pc++) {
+              if (mem[pc]===0xd1 && (mem[pc+1]&0xf8)===0xe8 &&
+                  mem[pc+2]===0x19 && (mem[pc+3]&0xc0)===0xc0 &&
+                  (mem[pc+3]&7)===((mem[pc+3]>>>3)&7)) {
+                carryMaskProbe = true;
+                break;
+              }
+            }
+          }
+          if (remaining !== 0 && !indexedFillProbe && !carryMaskProbe) return;
         }
         try {
           const run = indexedFillProbe ? KosEmu.emu.compileIndexedFill?.(this,start,end,shared) :

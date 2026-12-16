@@ -136,3 +136,66 @@ test("dbgboard renders messages from the debug board queue", async ({ page }, te
     fullPage: true
   });
 });
+
+test("dbgboard redraws while its scrollbar thumb is held and dragged", async ({ page }) => {
+  await page.goto(LAUNCHER_URL);
+  await page.waitForFunction(() => window.__app?.sessionManager?.processes.some(
+    (p) => /\/SYS\/@TASKBAR$/i.test(p.displayPath) && p.emulator?.windowDefined
+  ), null, { timeout: 20000 });
+  await page.evaluate(async () => {
+    const session = window.__app.sessionManager;
+    await session.launchPathAsync("/develop/dbgboard", { activate: true });
+    window.__findBoard = () => session.processes.find(
+      (p) => p.displayReady && !p.removed && /^Debug board/.test(p.emulator?.windowTitle || "")
+    );
+    window.__boardScrollbar = () => {
+      const p = window.__findBoard();
+      const surface = p?.surface;
+      if (!surface) return null;
+      const x = surface.width - 17;
+      let first = -1;
+      let last = -1;
+      for (let y = 32; y < surface.height - 18; y++) {
+        if ((surface.buffer32[y * surface.width + x] & 0xffffff) !== 0x707070) continue;
+        if (first < 0) first = y;
+        last = y;
+      }
+      if (first < 0 || last - first < 8) return null;
+      const rect = p.shellEl.getBoundingClientRect();
+      return { x: rect.x + x, y: rect.y + ((first + last) >> 1), first };
+    };
+  });
+  await page.waitForFunction(() => !!window.__findBoard(), null, { timeout: 15000 });
+  for (let i = 0; i < 80; i += 10) {
+    await page.waitForFunction(() => window.__app.sessionManager.debugBoardState.size === 0);
+    await page.evaluate((start) => {
+      const message = Array.from({ length: 10 }, (_, n) =>
+        `ROW-${String(start + n).padStart(3, "0")} abcdefghijklmnopqrstuvwxyz\r\n`
+      ).join("");
+      window.__app.sessionManager.writeDebugBoardMessage(message);
+    }, i);
+  }
+  await page.waitForFunction(() => window.__app.sessionManager.debugBoardState.size === 0);
+  await page.waitForFunction(() => window.__boardScrollbar()?.first > 100);
+  const thumb = await page.evaluate(() => window.__boardScrollbar());
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  for (const distance of [35, 70]) {
+    const first = await page.evaluate(() => window.__boardScrollbar().first);
+    await page.mouse.move(thumb.x, thumb.y - distance);
+    await page.waitForFunction(
+      (first) => window.__boardScrollbar()?.first < first - 10,
+      first,
+      { timeout: 3000 }
+    );
+  }
+  await page.mouse.up();
+  const afterDrag = await page.evaluate(() => window.__boardScrollbar().first);
+  await page.mouse.move(thumb.x - 100, thumb.y);
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(
+    (first) => window.__boardScrollbar()?.first !== first,
+    afterDrag,
+    { timeout: 3000 }
+  );
+});
