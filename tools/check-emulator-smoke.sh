@@ -12,6 +12,7 @@ node tools/autotest-shared-address-space.js
 node tools/autotest-temp-file-write-slice.js
 node tools/autotest-speaker-play.js
 node tools/autotest-speaker-timing.js
+node tools/autotest-pcm-waveout.js
 node tools/autotest-window-exposure-redraw.js
 node tools/autotest-send-window-message.js
 node tools/autotest-easyshot.js --js

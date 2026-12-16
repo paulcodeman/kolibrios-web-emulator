@@ -3046,38 +3046,93 @@
       return !!this.ensureSpeakerAudioOutput();
     }
 
+    getPcmAudioOutput(context) {
+      if (!this.pcmAudioOutput) {
+        const output = context.createGain();
+        output.gain.value = 0.65;
+        output.connect(context.destination);
+        this.pcmAudioOutput = output;
+      }
+      return this.pcmAudioOutput;
+    }
+
+    decodePcmBlock(context, buffer, bytes, applyVolume = false) {
+      const {channels, rate, frameSize, bytesPerSample} = buffer;
+      const frames = Math.floor(bytes.length / frameSize);
+      const decoded = context.createBuffer(channels, frames, rate);
+      const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let channel = 0; channel < channels; channel++) {
+        const samples = decoded.getChannelData(channel);
+        const gain = applyVolume ? Math.pow(2, (channel ? buffer.right : buffer.left) / 600) : 1;
+        let pos = channel * bytesPerSample;
+        for (let i = 0; i < frames; i++, pos += frameSize) {
+          samples[i] = gain * (bytesPerSample === 2 ?
+            data.getInt16(pos, true) / 32768 : (bytes[pos] - 128) / 128);
+        }
+      }
+      return decoded;
+    }
+
+    createPcmStream(buffer) {
+      const audio = this.ensureSpeakerAudioOutput();
+      if (!audio) return null;
+      const {context} = audio;
+      let end = 0;
+      const pending = new Set();
+      const queuedMs = () => Math.max(0, (end - context.currentTime) * 1000);
+      return {
+        queuedMs,
+        write: (bytes) => {
+          // A suspended browser clock cannot drain the guest's output queue.
+          if (context.state !== "running") return null;
+          let source;
+          try {
+            source = context.createBufferSource();
+            source.buffer = this.decodePcmBlock(context, buffer, bytes, true);
+            source.connect(this.getPcmAudioOutput(context));
+            const now = context.currentTime;
+            const start = end > now ? end : now + 0.015;
+            source.onended = () => {
+              pending.delete(source);
+              source.disconnect();
+            };
+            source.start(start);
+            pending.add(source);
+            end = start + source.buffer.duration;
+            return queuedMs();
+          } catch (err) {
+            source?.disconnect();
+            this.app?.log?.(`PCM stream playback failed: ${err.message}`);
+            return null;
+          }
+        },
+        stop() {
+          for (const source of pending) {
+            source.onended = null;
+            source.stop();
+            source.disconnect();
+          }
+          pending.clear();
+          end = 0;
+        }
+      };
+    }
+
     playPcmBuffer(buffer) {
       const audio = this.ensureSpeakerAudioOutput();
       if (!audio) return null;
       const { context } = audio;
-      const { bytes, channels, rate, frameSize, bytesPerSample } = buffer;
+      const { bytes, rate, frameSize } = buffer;
       const frames = Math.floor(bytes.length / frameSize);
       const first = Math.floor(buffer.position / frameSize);
       if (first >= frames) return null;
       try {
-        // The PC speaker has its own low gain for square waves.
-        if (!this.pcmAudioOutput) {
-          const output = context.createGain();
-          output.gain.value = 0.65;
-          output.connect(context.destination);
-          this.pcmAudioOutput = output;
-        }
         if (!buffer.audioBuffer || buffer.audioBuffer.sampleRate !== rate) {
-          const decoded = context.createBuffer(channels, frames, rate);
-          const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-          for (let channel = 0; channel < channels; channel++) {
-            const samples = decoded.getChannelData(channel);
-            let pos = channel * bytesPerSample;
-            for (let i = 0; i < frames; i++, pos += frameSize) {
-              samples[i] = bytesPerSample === 2 ?
-                data.getInt16(pos, true) / 32768 : (bytes[pos] - 128) / 128;
-            }
-          }
-          buffer.audioBuffer = decoded;
+          buffer.audioBuffer = this.decodePcmBlock(context, buffer, bytes);
         }
         const source = context.createBufferSource();
         source.buffer = buffer.audioBuffer;
-        source.connect(this.pcmAudioOutput);
+        source.connect(this.getPcmAudioOutput(context));
         const start = context.currentTime;
         let ended = false;
         source.onended = () => {

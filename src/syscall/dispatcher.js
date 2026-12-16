@@ -680,9 +680,28 @@
     return names;
   })();
 
-  // INFINITY.SYS static buffers (drivers/audio/infinity/main.inc).
+  // INFINITY.SYS PCM buffers (drivers/audio/infinity/main.inc).
+  const PCM_OUT = 0x08000000;
+  const PCM_STATIC = 0x20000000;
+  const PCM_OUT_SIZE = 0x10000;
+  const PCM_OUT_CAPACITY = PCM_OUT_SIZE - 128;
+  const PCM_OUT_LEAD_MS = 70;
   const PCM_RATES = [48000,44100,32000,24000,22050,16000,12000,11025,8000];
+  function pcmFormat(format) {
+    if (format < 1 || format > 36) return null;
+    const channels = format & 1 ? 2 : 1;
+    const bytesPerSample = format <= 18 ? 2 : 1;
+    return {
+      format, channels, bytesPerSample, frameSize: channels * bytesPerSample,
+      rate: PCM_RATES[((format - 1) % 18) >> 1]
+    };
+  }
   function stopPcm(buffer) {
+    if (buffer.stream) {
+      buffer.stream.stop();
+      buffer.stream = null;
+    }
+    buffer.waveWrite = null;
     if (buffer.playback) {
       buffer.position = buffer.playback.position();
       buffer.playback.stop();
@@ -5015,7 +5034,7 @@
             break;
           }
         }
-        this.writeReg(REG.EAX, result>>>0);
+        if (!this.repeatCurrentInstruction) this.writeReg(REG.EAX, result >>> 0);
       },
 
       releasePcmBuffers() {
@@ -5037,36 +5056,40 @@
           this.writeMem32(dst,0x01000101);
           return 0;
         }
-        const needed = code===8 ? 16 : [1,5,6,10].includes(code) ? 8 : 4;
+        const needed = code===8 ? 16 : [9,12].includes(code) ? 12 : [1,3,5,6,10].includes(code) ? 8 : 4;
         if (!input || inputSize<needed || input+needed>mem.length) return -1;
         const id = this.readMem32(input);
         const arg = needed>=8 ? this.readMem32(input+4) : 0;
         if (code===1) {
-          const format = id&65535;
-          if (!writable || (id>>>16)!==0x2000 || format<1 || format>36 || !arg) return -1;
-          const channels = format&1 ? 2 : 1;
-          const bytesPerSample = format<=18 ? 2 : 1;
-          const rate = PCM_RATES[((format-1)%18)>>1];
-          const frameSize = channels*bytesPerSample;
-          let total=arg;
-          for (const buffer of this.pcmBuffers.values()) total+=buffer.bytes.length;
-          if (arg<frameSize || total>mem.length || this.pcmBuffers.size>=256) return -1;
+          const format = pcmFormat(id & 0xffff);
+          const flags = id & 0xffff0000;
+          const streaming = flags === 0 || flags === PCM_OUT;
+          if (!writable || !format || (!streaming && flags !== PCM_STATIC) ||
+              this.pcmBuffers.size >= 256) return -1;
+          let bytes = null;
+          if (!streaming) {
+            let total = arg;
+            for (const buffer of this.pcmBuffers.values()) total += buffer.bytes?.length || 0;
+            if (arg < format.frameSize || total > mem.length) return -1;
+            bytes = new Uint8Array(arg);
+            if (format.bytesPerSample === 1) bytes.fill(128);
+          }
           const handle = this.nextPcmHandle++;
-          const bytes = new Uint8Array(arg);
-          if (bytesPerSample===1) bytes.fill(128);
-          this.pcmBuffers.set(handle,{format,rate,channels,bytesPerSample,frameSize,bytes,
-            position:0,playback:null,audioBuffer:null});
+          this.pcmBuffers.set(handle, {...format, bytes, streaming, position: 0,
+            playback: null, audioBuffer: null, stream: null, waveWrite: null, left: 0, right: 0});
           this.writeMem32(dst,handle);
           return 0;
         }
         const buffer = this.pcmBuffers.get(id);
         if (!buffer) return -1;
+        if (code === 2) {
+          stopPcm(buffer);
+          this.pcmBuffers.delete(id);
+          return 0;
+        }
+        if (buffer.streaming) return this.controlWaveOut(buffer, code, arg, input, output, outputSize, dst);
         const size = buffer.bytes.length;
         switch (code) {
-          case 2:
-            stopPcm(buffer);
-            this.pcmBuffers.delete(id);
-            return 0;
           case 4:
           case 7:
           case 16:
@@ -5112,6 +5135,71 @@
             stopPcm(buffer);
             return 0;
           default: return -1;
+        }
+      },
+
+      controlWaveOut(buffer, code, arg, input, output, outputSize, dst) {
+        const mem = this.cpu.mem;
+        switch (code) {
+          case 3: {
+            const format = pcmFormat(arg & 0xffff);
+            if (!format) return -1;
+            stopPcm(buffer);
+            Object.assign(buffer, format);
+            return 0;
+          }
+          case 4:
+          case 16:
+          case 17:
+            if (!dst || dst + 4 > mem.length) return -1;
+            this.writeMem32(dst, code === 4 ? buffer.format : code === 16 ? PCM_OUT_SIZE :
+              Math.max(0, PCM_OUT_CAPACITY - Math.ceil((buffer.stream?.queuedMs() || 0) *
+                buffer.rate / 1000) * buffer.frameSize));
+            return 0;
+          case 5:
+            stopPcm(buffer);
+            return 0;
+          case 9: {
+            const size = this.readMem32(input + 8) >>> 0;
+            if (!arg || arg + size > mem.length || size % buffer.frameSize !== 0) return -1;
+            if (!size) return 0;
+            if (buffer.waveWrite &&
+                (buffer.waveWrite.arg !== arg || buffer.waveWrite.size !== size)) return -1;
+            const offset = buffer.waveWrite?.offset || 0;
+            const count = Math.min(size - offset, Math.ceil(buffer.rate * 0.16) * buffer.frameSize);
+            if (!buffer.stream) buffer.stream = this.hostSession?.createPcmStream?.(buffer) || null;
+            const queued = buffer.stream?.write(mem.subarray(arg + offset, arg + offset + count));
+            if (!Number.isFinite(queued)) {
+              buffer.waveWrite = null;
+              return -1;
+            }
+            // Backpressure keeps the browser queue bounded while letting the guest
+            // decode the next block before the audio already queued finishes.
+            if (offset + count < size) {
+              buffer.waveWrite = {arg, size, offset: offset + count};
+              this.repeatCurrentInstruction = true;
+            } else {
+              buffer.waveWrite = null;
+            }
+            if (queued > PCM_OUT_LEAD_MS || this.repeatCurrentInstruction) {
+              this.requestYield(Math.max(0, Math.ceil(queued - PCM_OUT_LEAD_MS)), "sleep");
+            }
+            return 0;
+          }
+          case 12:
+            buffer.left = Math.max(-10000, Math.min(0, (arg << 16) >> 16));
+            buffer.right = Math.max(-10000, Math.min(0, (this.readMem32(input + 8) << 16) >> 16));
+            return 0;
+          case 13: {
+            if (outputSize !== 8 || !output || output + 8 > mem.length) return -1;
+            const right = this.readMem32(output + 4) >>> 0;
+            if (!dst || dst + 4 > mem.length || !right || right + 4 > mem.length) return -1;
+            this.writeMem32(dst, buffer.left >>> 0);
+            this.writeMem32(right, buffer.right >>> 0);
+            return 0;
+          }
+          default:
+            return -1;
         }
       },
 
