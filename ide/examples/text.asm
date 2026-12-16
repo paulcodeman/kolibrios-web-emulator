@@ -24,7 +24,7 @@ start:
   int 0x40
   mov eax,4
   mov ebx,20*65536+30
-  mov ecx,0x00ffffff
+  mov ecx,0x80000000
   mov edx,line1
   int 0x40
   mov ebx,20*65536+50
@@ -37,13 +37,20 @@ start:
   mov ebx,2
   int 0x40
 
-wait:
+wait_event:
   mov eax,10
   int 0x40
   dec eax
   jz start
   dec eax
-  jz wait
+  jz exit
+  cmp eax,1
+  jne wait_event
+  mov eax,17
+  int 0x40
+  cmp ah,1
+  jne wait_event
+exit:
   or eax,-1
   int 0x40
 

@@ -22,7 +22,7 @@ use32
   dd 0x0
   dd 0x0
 
-include '..\..\..\macros.inc'
+include 'macros.inc'
 ENTRANCE: ; start of code
 
 ; ==== main ====
@@ -271,19 +271,6 @@ ret
 
 prepare_eyes:
 
-;mov eax,6            ; load EYES.RAW
-;mov ebx,graphix
-;mov ecx,0x00000000
-;mov edx,0xFFFFFFFF
-;mov esi,imagedata
-;mcall
-;cmp eax,0xFFFFFFFF
-;jnz filefound
-
-;mov eax,-1           ; file not exists...
-;mcall
-
-;filefound:
 mov esi,imagedata+25 ; transform grayscale to putimage format
 mov edi,skindata
 mov ecx,30
@@ -356,7 +343,6 @@ ret
 win_ebx  dd     0x0
 win_ecx  dd     0x0
 mouse    dd     0xFFFFFFFF
-;graphix  db     "EYES.RAW    "
 
 ; temporary storage for math routines
 
@@ -366,4 +352,3 @@ sign1    db     0
 sign2    db     0
 
 EYES_END: ; end of code
-file "eyes.raw"

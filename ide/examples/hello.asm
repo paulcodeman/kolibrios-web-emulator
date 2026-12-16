@@ -14,6 +14,7 @@ use32
   dd 0
 
 start:
+redraw:
   mov eax,12
   mov ebx,1
   int 0x40
@@ -23,19 +24,25 @@ start:
   mov edx,0x34000000
   mov edi,title
   int 0x40
+  mov eax,4
+  mov ebx,20*65536+30
+  mov ecx,0x80000000
+  mov edx,message
+  int 0x40
   mov eax,12
   mov ebx,2
   int 0x40
 
-wait:
+wait_event:
   mov eax,10
   int 0x40
   dec eax
-  jz wait
+  jz redraw
   dec eax
-  jz wait
+  jz wait_event
   or eax,-1
   int 0x40
 
 title db 'Hello',0
+message db 'Hello, KolibriOS!',0
 i_end:

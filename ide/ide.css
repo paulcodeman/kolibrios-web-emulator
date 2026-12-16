@@ -20,7 +20,7 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-width: 400px;
+  min-width: 0;
   min-height: 0;
   border-right: 1px solid #45475a;
 }
@@ -72,21 +72,21 @@ body {
   cursor: default;
 }
 
-#stopBtn {
+#ideStopBtn {
   background: #f38ba8;
   color: #1e1e2e;
 }
 
-#stopBtn:hover {
+#ideStopBtn:hover {
   background: #eba0ac;
 }
 
-#stopBtn:disabled {
+#ideStopBtn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-#status {
+#ideStatus {
   margin-left: auto;
   font-size: 12px;
   color: #a6adc8;
@@ -113,7 +113,7 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-width: 400px;
+  min-width: 0;
   overflow-y: auto;
   background: #11111b;
 }
@@ -319,4 +319,36 @@ body {
   text-align: right;
   font-size: 11px;
   color: #585b70;
+}
+#toolbar { flex-wrap: wrap; }
+#toolbar button:focus-visible, #buildPanel button:focus-visible { outline: 2px solid #cba6f7; outline-offset: 2px; }
+#debugRunBtn { background: #cba6f7; color: #1e1e2e; }
+#debugRunBtn:disabled { opacity: 0.5; cursor: default; }
+#ideStatus { overflow-wrap: anywhere; min-width: 0; }
+#ideStatus[data-state$="error"] { color: #fab0c4; }
+#ideStatus[data-state="running"] { color: #a6e3a1; }
+#source {
+  display: block; box-sizing: border-box; width: 100%; height: 100%; padding: 12px;
+  resize: none; border: 0; background: #272822; color: #f8f8f2;
+  font: 13px/20px 'Cascadia Code', Consolas, monospace; tab-size: 2;
+}
+.build-panel { border-top: 1px solid #45475a; padding: 8px 12px; background: #181825; }
+.build-panel header { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 12px; }
+.build-panel button { background: #313244; color: #f8d7e4; border: 1px solid #62627f; border-radius: 4px; padding: 3px 8px; }
+.build-panel pre { margin: 6px 0 0; max-height: 7em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; color: #cdd6f4; }
+.asm-error-line { background: #5b323c; }
+#emulatorPane .side-panel { min-height: 165px; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+#emulatorPane .side-panel > .card { min-width: 0; min-height: 0; overflow: auto; }
+#emulatorPane .side-panel > .card:nth-child(3) #log { min-height: 3em; }
+#emulatorPane #guestOutput { min-height: 3em; max-height: 65px; overflow-wrap: anywhere; }
+#emulatorPane .guest-title { margin-top: 6px; color: #a6adc8; }
+
+@media (max-width: 800px) {
+  html, body { height: auto; overflow: auto; min-height: 100%; }
+  #ide { display: block; }
+  #editorPane { min-height: 400px; height: 51vh; }
+  #emulatorPane { overflow: visible; }
+  #emulatorPane .screen-panel { height: min(65vh, 550px); flex: auto; }
+  #emulatorPane .side-panel { max-height: none; }
+  #emulatorPane .screen-panel-header .workspace-controls { flex-wrap: wrap; justify-content: flex-end; }
 }

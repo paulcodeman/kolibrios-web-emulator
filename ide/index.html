@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/codemirror.min.css" />
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.18/theme/monokai.min.css" />
 <link rel="stylesheet" href="../src/style.css?v=717904d036" />
-<link rel="stylesheet" href="ide.css" />
+<link rel="stylesheet" href="ide.css?v=9b0193f27a" />
 </head>
 <body>
 <nav class="navbar">
@@ -25,11 +25,16 @@
     <div id="toolbar">
       <h1><i class="fa-solid fa-code"></i> KOS IDE</h1>
       <select id="exampleSelect"></select>
-      <button id="compileRunBtn" class="primary"><i class="fa-solid fa-play"></i> Assemble &amp; Run</button>
-      <button id="stopBtn"><i class="fa-solid fa-stop"></i> Stop</button>
-      <span id="status"></span>
+      <button id="compileRunBtn" class="primary" type="button" disabled title="Assemble and run (Ctrl+Enter)"><i class="fa-solid fa-play"></i> Assemble &amp; Run</button>
+      <button id="debugRunBtn" type="button" disabled title="Assemble and pause at the first instruction">Debug</button>
+      <button id="ideStopBtn" type="button" disabled><i class="fa-solid fa-stop"></i> Stop</button>
+      <span id="ideStatus" role="status">Loading IDE…</span>
     </div>
-    <div id="editor"></div>
+    <div id="editor"><textarea id="source" aria-label="Assembly source" spellcheck="false"></textarea></div>
+    <section id="buildPanel" class="build-panel" aria-label="Build output">
+      <header><strong>Build output</strong><button id="jumpToError" type="button" hidden>Go to error</button></header>
+      <pre id="buildOutput" tabindex="0">Ctrl+Enter to assemble and run.</pre>
+    </section>
   </div>
   <div id="emulatorPane">
     <div class="screen-panel" id="screenPanel">
@@ -63,8 +68,8 @@
         <div class="card-title"><i class="fa-solid fa-sliders"></i> Control</div>
         <div class="exec-controls">
           <div class="exec-btn-row">
-            <button id="pauseBtn" class="exec-btn" disabled><i class="fa-solid fa-pause"></i> Pause</button>
-            <button id="stepBtn" class="exec-btn" disabled><i class="fa-solid fa-forward-step"></i> Step</button>
+            <button id="idePauseBtn" class="exec-btn" disabled><i class="fa-solid fa-pause"></i> Pause</button>
+            <button id="ideStepBtn" class="exec-btn" disabled><i class="fa-solid fa-forward-step"></i> Step</button>
           </div>
           <label class="speed-label">
             <i class="fa-solid fa-gauge-high"></i>
@@ -80,7 +85,9 @@
       </div>
       <div class="card">
         <div class="card-title"><i class="fa-solid fa-list"></i> Log</div>
-        <pre id="log" class="mono">Ready.</pre>
+        <pre id="log" class="mono" tabindex="0">Ready.</pre>
+        <div class="card-title guest-title">Program debug output</div>
+        <pre id="guestOutput" class="mono" tabindex="0">No debug output yet.</pre>
       </div>
     </div>
   </div>
@@ -103,22 +110,24 @@
 <script src="../src/core/access.js?v=1a397a772e"></script>
 <script src="../src/libs/registry.js"></script>
 <script src="../src/libs/runtime.js?v=026275d665"></script>
-<script src="../src/host/environment.js?v=e5868725e6"></script>
-<script src="../src/core/wasm-loop.js?v=ad355208ef"></script>
-<script src="../src/core/runtime.js?v=350844c62b"></script>
+<script src="../src/host/environment.js?v=bc75be5eee"></script>
+<script src="../src/core/wasm-loop.js?v=09371e4ba3"></script>
+<script src="../src/core/runtime.js?v=4f94c6e688"></script>
 <script src="../src/core/execute.js?v=d6be8934a4"></script>
-<script src="../src/syscall/dispatcher.js?v=064fa81924"></script>
+<script src="../src/syscall/dispatcher.js?v=eb360d9a34"></script>
 <script src="../src/core/wasm.js?v=e929c1fd89"></script>
 <script src="../src/core/wasm-glue.js"></script>
 <script src="../src/emulator.js?v=f21fd875e7"></script>
 <script src="../src/ui/fs.js?v=7f84e46ed8"></script>
 <script src="../src/ui/app.js?v=5a065749b6"></script>
 <script src="../src/ui/session.js"></script>
-<script src="../src/ui/session-manager.js?v=d7c55be3d0"></script>
-<script src="../src/ui/fs-root.js?v=fd061f8fb3"></script>
+<script src="../src/ui/session-manager.js?v=e62c33e31c"></script>
+<script src="../src/ui/fs-root.js?v=769e73b924"></script>
 <script src="../assets_kolibrios/builtin-root-data.js"></script>
+<script>window.KosEmuPageConfig = { skipPersistedRootRestore: true };</script>
 <script src="../src/app.js?v=7cf06d8006"></script>
 
-<script src="ide.js"></script>
+<script src="fasm-build.js?v=546b2cb807"></script>
+<script src="ide.js?v=8bf064b494"></script>
 </body>
 </html>
