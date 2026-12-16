@@ -19,6 +19,7 @@
   const TOUCH_LONG_PRESS_RELEASE_DELAY_MS = 18;
   const TOUCH_LONG_PRESS_MOVE_TOLERANCE = 10;
   const TOUCH_WHEEL_STEP_PX = 24;
+  const TOUCH_ARROW_APPS = new Set(["/sys/games/tetris"]);
   const CASCADE_STEP_X = 28;
   const CASCADE_STEP_Y = 24;
   const WINDOW_RESIZE_BORDER = 6;
@@ -1528,8 +1529,10 @@
       this.touchPrimaryStartClientX = touch.clientX | 0;
       this.touchPrimaryStartClientY = touch.clientY | 0;
       this.touchDeferredCapture = false;
+      const arrowMode = this.manager.touchArrowMode ||
+        (!this.manager.touchPointerMode && TOUCH_ARROW_APPS.has(this.processPath.toLowerCase()));
       this.touchSwipeEligible =
-        this.manager.touchArrowMode &&
+        arrowMode &&
         !this.rolledUp &&
         !this.stopped &&
         !this.hitTestResize(pointer.x, pointer.y) &&
@@ -2115,7 +2118,9 @@
         event.preventDefault();
         return;
       }
-      if (!this.touchPrimaryMouseActive && !this.hasTouchLongPressMoved()) {
+      // An arrow gesture must not start a mouse drag before the swipe
+      // reaches its directional threshold. A stationary tap still clicks.
+      if (this.touchSwipeEligible || (!this.touchPrimaryMouseActive && !this.hasTouchLongPressMoved())) {
         event.preventDefault();
         return;
       }
@@ -2184,7 +2189,8 @@
       const direction = this.resolveTouchSwipeDirection();
       if (this.touchPrimaryMouseActive) {
         this.handleDocumentMouseUp(createSyntheticPointerEvent(event, touch, 0, 0));
-      } else if (!direction && !this.touchSwipeMouseSuppressed) {
+      } else if (!direction && !this.touchSwipeMouseSuppressed &&
+          (!this.touchSwipeEligible || !this.hasTouchLongPressMoved())) {
         this.dispatchTouchPrimaryTap(event, touch);
         this.endCapture();
       } else {
@@ -2538,7 +2544,9 @@
       this.boundDesktopMouseUp = (event) => this.handleDesktopMouseUp(event);
       this.boundDesktopMouseLeave = (event) => this.handleDesktopMouseLeave(event);
       this.boundDesktopWheel = (event) => this.handleDesktopWheel(event);
-      this.touchArrowMode = new URLSearchParams(window.location.search).get("touch") === "arrows";
+      const touchMode = new URLSearchParams(window.location.search).get("touch");
+      this.touchArrowMode = touchMode === "arrows";
+      this.touchPointerMode = touchMode === "mouse";
       this.desktopTouchId = null;
       this.desktopTouchScroll = null;
       this.desktopTouchClientX = 0;

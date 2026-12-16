@@ -227,5 +227,7 @@ On the browser desktop and in application windows, tap for a left click, hold
 still for about half a second for a right click, and drag with one finger as
 you would with the left mouse button held down. Move two fingers together to
 scroll horizontally or vertically in applications that accept the mouse wheel.
-Add `?touch=arrows` to the emulator page URL to use the keyboard-arrow swipe
-mode in games instead of one-finger dragging.
+The bundled Tetris uses one-finger swipes for the arrow keys automatically.
+Taps still click its buttons, and swipes outside the game keep normal pointer
+controls. Use `?touch=arrows` to force arrow swipes for other keyboard games, or
+`?touch=mouse` to force normal pointer controls everywhere.
