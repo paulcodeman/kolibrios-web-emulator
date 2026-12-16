@@ -20,5 +20,6 @@ node tools/autotest-demos.js --require-wasm FIREWORK
 node tools/autotest-demos.js --3d --require-wasm CROWNSCR
 node tools/autotest-demos.js --require-ir MOVBACK
 node tools/autotest-demos.js --3d 3DWAV
+node tools/autotest-bundled-launch-catalog.js --expect=window /DOCPACK
 node tools/autotest-bundled-launch-catalog.js --expect=exited /SEARCHAP
 node tools/autotest-bundled-launch-catalog.js --expect=window "/File Managers/KFM2"

@@ -1,0 +1,30 @@
+--- a/programs/system/docpack/trunk/docpack.asm
++++ b/programs/system/docpack/trunk/docpack.asm
+@@ -88,10 +88,25 @@
+         stosb
+         jnz     @b
+   mcall 70,fileinfo
+-  mov   ecx,eax
+-  mcall 5,20
+   pop   edx
++  test  eax,eax
++  jle   .delivery_done
++  mov   ecx,eax
++  ; Older Doc Pack used one send after 20 ticks. Retry while the
++  ; launched CEdit is initializing its IPC receive area (upstream #750).
++  mov   edi,20
++ .send_retry:
+   mcall 60,2
++  cmp   eax,1                   ; receive area not registered
++  je    .send_wait
++  cmp   eax,2                   ; receive area is locked
++  jne   .delivery_done         ; success or permanent error
++ .send_wait:
++  dec   edi
++  jz    .delivery_done
++  mcall 5,10
++  jmp   .send_retry
++ .delivery_done:
+   cmp   [my_param],'*'
+   jne   still
+  .close:

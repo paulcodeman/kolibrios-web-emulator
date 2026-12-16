@@ -27,7 +27,7 @@ const groups = {};
 const payloads = new Map();
 const files = manifest.files.map(record => {
   const match = /^\/([^/]+)\//.exec(record.path.toLowerCase());
-  const group = match && optional.get(match[1]);
+  const group = match ? optional.get(match[1]) : record.path.toLowerCase() === "/docpack" ? "documentation" : null;
   // Library/DLL/driver entry points and launcher system UI still use
   // synchronous host file readers. Leave them in the boot bundle.
   if (!group || !record.size || bootPaths.has(record.path.toLowerCase()) || /\.(obj|dll|sys)$/i.test(record.path)) {
