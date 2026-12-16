@@ -5885,21 +5885,30 @@
         }
         const eventCode = this.readReg(REG.ECX) >>> 0;
         const param = this.readReg(REG.EDX) >>> 0;
-        const active = this.getHostActiveThreadSlot ? (this.getHostActiveThreadSlot() >>> 0) : (this.threadSlot >>> 0);
-        if (active !== (this.threadSlot >>> 0)) {
+        // A native menu helper activates its owner before posting the choice.
+        // The sender doesn't have to be the foreground thread.
+        const receiver = this.hostSession ? this.hostSession.getActiveProcess?.()?.emulator : this;
+        if (!receiver?.running) {
           this.writeReg(REG.EAX, 1);
           return;
         }
         if (eventCode === 2) {
-          if (typeof this.queueKeyEvent === "function") {
-            this.queueKeyEvent(param & 0xff, param & 0xff, this.controlKeyState & 0x7ff, false);
+          if (receiver.keyBuffer.length >= 120) {
+            this.writeReg(REG.EAX, 1);
+            return;
           }
+          // SF72 inserts a character, not a physical key with a scan code.
+          receiver.pushBufferedKeyEntry(param & 0xff, 0, receiver.controlKeyState, false, receiver.keyboardMode);
           this.writeReg(REG.EAX, 0);
           return;
         }
         if (eventCode === 3) {
-          this.pendingButtonResult = ((param & 0x00ffffff) << 8) >>> 0;
-          this.queueEvent(3);
+          if ((receiver.pendingButtonResult >>> 0) !== 1) {
+            this.writeReg(REG.EAX, 1);
+            return;
+          }
+          receiver.pendingButtonResult = ((param & 0x00ffffff) << 8) >>> 0;
+          receiver.queueEvent(3);
           this.writeReg(REG.EAX, 0);
           return;
         }
