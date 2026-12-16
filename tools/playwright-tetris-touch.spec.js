@@ -81,3 +81,57 @@ test("explicit mouse mode overrides Tetris's swipe arrows", async ({page,context
   await swipe(-60,0);
   expect(await input()).toEqual({keys:[],mouse:[[1,1,0],[0,0,1]]});
 });
+
+test.describe("phone portrait", () => {
+  test.use({viewport:{width:393, height:873}, deviceScaleFactor:2.75, isMobile:true, hasTouch:true});
+
+  test("short swipes work after tapping the desktop Tetris icon", async ({page,context}) => {
+    await page.goto(launcher);
+    const icon = await page.waitForFunction(() => {
+      const session = window.__app?.sessionManager;
+      const surface = session?.desktopSurface;
+      const rect = session?.desktopCanvasEl.getBoundingClientRect();
+      if (!surface || !rect || surface.width !== 393) return null;
+      const x = 358, y = surface.height - 138;
+      let iconPixels = 0;
+      for(let py=y-11;py<=y+11;py++) for(let px=x-11;px<=x+11;px++) {
+        const color = surface.buffer32[py*surface.width+px];
+        if (((color >>> 8) & 255) > 160) iconPixels++;
+      }
+      return iconPixels > 50 ? {x:rect.left+x, y:rect.top+y} : null;
+    }, null, {timeout:30000}).then(h=>h.jsonValue());
+    await page.touchscreen.tap(icon.x,icon.y);
+    const windowOrigin = await page.waitForFunction(() => {
+      const p = window.__app.sessionManager.processes.find(p =>
+        p.processPath.toLowerCase() === "/sys/games/tetris" && p.displayReady);
+      if (!p) return null;
+      const r = p.shellEl.getBoundingClientRect();
+      return {x:r.x,y:r.y};
+    }).then(h=>h.jsonValue());
+    const minCol = () => page.evaluate(() => {
+      const p = window.__app.sessionManager.getActiveProcess();
+      const {buffer32,width} = p.emulator.surface;
+      const cells = [];
+      for(let row=0; row<24; row++) for(let col=0;col<17;col++) {
+        if ((buffer32[(56+row*12)*width+36+col*12] & 0xFFFFFF) !== 0) cells.push(col);
+      }
+      return cells.length === 4 ? Math.min(...cells) : null;
+    });
+    await expect.poll(minCol).not.toBeNull();
+    const initial = await minCol();
+    const x = windowOrigin.x + 121, y = windowOrigin.y + 157;
+    const cdp = await context.newCDPSession(page);
+    const send = (type, x) => cdp.send("Input.dispatchTouchEvent",{
+      type, touchPoints:x == null ? [] : [{id:1,x,y}]
+    });
+    await send("touchStart",x);
+    await page.waitForTimeout(130);
+    await send("touchMove",x-12);
+    await page.waitForTimeout(350);
+    await send("touchMove",x-24);
+    await send("touchEnd");
+    await expect.poll(minCol).toBe(initial-1);
+
+    await expect(page.getByRole("group",{name:"Game controls"})).toHaveCount(0);
+  });
+});

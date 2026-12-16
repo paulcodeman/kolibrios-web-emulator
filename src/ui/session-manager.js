@@ -20,6 +20,11 @@
   const TOUCH_LONG_PRESS_MOVE_TOLERANCE = 10;
   const TOUCH_WHEEL_STEP_PX = 24;
   const TOUCH_ARROW_APPS = new Set(["/sys/games/tetris"]);
+  const GAME_TOUCH_SWIPE_MIN_DISTANCE = 18;
+
+  function usesGameTouchArrows(process) {
+    return !!process && TOUCH_ARROW_APPS.has(process.processPath.toLowerCase());
+  }
   const CASCADE_STEP_X = 28;
   const CASCADE_STEP_Y = 24;
   const WINDOW_RESIZE_BORDER = 6;
@@ -426,20 +431,20 @@
     };
   }
 
-  function resolveSwipeDirection(dx, dy, durationMs, allowLongHold) {
+  function resolveSwipeDirection(dx, dy, durationMs, allowLongHold, minDistance = TOUCH_SWIPE_MIN_DISTANCE) {
     const elapsed = Math.max(0, durationMs | 0);
     const absX = Math.abs(dx | 0);
     const absY = Math.abs(dy | 0);
     if (!allowLongHold && elapsed > TOUCH_SWIPE_MAX_DURATION_MS) {
       return "";
     }
-    if (absX < TOUCH_SWIPE_MIN_DISTANCE && absY < TOUCH_SWIPE_MIN_DISTANCE) {
+    if (absX < minDistance && absY < minDistance) {
       return "";
     }
-    if (absX >= TOUCH_SWIPE_MIN_DISTANCE && absX >= (absY * TOUCH_SWIPE_AXIS_RATIO)) {
+    if (absX >= minDistance && absX >= (absY * TOUCH_SWIPE_AXIS_RATIO)) {
       return dx < 0 ? "ArrowLeft" : "ArrowRight";
     }
-    if (absY >= TOUCH_SWIPE_MIN_DISTANCE && absY >= (absX * TOUCH_SWIPE_AXIS_RATIO)) {
+    if (absY >= minDistance && absY >= (absX * TOUCH_SWIPE_AXIS_RATIO)) {
       return dy < 0 ? "ArrowUp" : "ArrowDown";
     }
     return "";
@@ -1530,7 +1535,7 @@
       this.touchPrimaryStartClientY = touch.clientY | 0;
       this.touchDeferredCapture = false;
       const arrowMode = this.manager.touchArrowMode ||
-        (!this.manager.touchPointerMode && TOUCH_ARROW_APPS.has(this.processPath.toLowerCase()));
+        (!this.manager.touchPointerMode && usesGameTouchArrows(this));
       this.touchSwipeEligible =
         arrowMode &&
         !this.rolledUp &&
@@ -1567,7 +1572,8 @@
         (this.touchSwipeLastX - this.touchSwipeStartX) | 0,
         (this.touchSwipeLastY - this.touchSwipeStartY) | 0,
         Date.now() - (this.touchSwipeStartMs || 0),
-        !!allowLongHold
+        !!allowLongHold || usesGameTouchArrows(this),
+        usesGameTouchArrows(this) ? GAME_TOUCH_SWIPE_MIN_DISTANCE : TOUCH_SWIPE_MIN_DISTANCE
       );
     }
 
@@ -2585,6 +2591,7 @@
       this.ensureDesktopSurfaceSize();
       this.renderDesktopBackground();
       this.presentDesktopSurface();
+      this.installMobileKeyboard();
     }
 
     resetSystemState(options) {
@@ -5353,8 +5360,138 @@
       return resized;
     }
 
+    installMobileKeyboard() {
+      const brand = document.querySelector(".navbar .navbar-brand");
+      if (!brand || !navigator.maxTouchPoints) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "workspace-mobile-keyboard";
+      button.textContent = "⌨";
+      button.setAttribute("aria-label", "Show system keyboard");
+      button.setAttribute("aria-pressed", "false");
+      button.title = "System keyboard";
+      button.disabled = true;
+
+      const input = document.createElement("textarea");
+      input.className = "workspace-mobile-keyboard-input";
+      input.setAttribute("aria-label", "Type in the active KolibriOS window");
+      input.setAttribute("inputmode", "text");
+      input.setAttribute("autocomplete", "off");
+      input.setAttribute("autocapitalize", "off");
+      input.spellcheck = false;
+      input.tabIndex = -1;
+      const anchor = "\u200b";
+      let target = null;
+      let composing = false;
+      let pending = null;
+      const reset = () => {
+        input.value = anchor;
+        input.setSelectionRange(1, 1);
+      };
+      const activeTarget = () => {
+        const process = this.getActiveProcess();
+        return process?.displayReady && !process.stopped && !process.minimized && !process.rolledUp
+          ? process : null;
+      };
+      const send = (payload) => {
+        if (!payload || !target || target !== activeTarget()) return;
+        // Don't focus the guest shell here: that would close Android's IME.
+        target.emulator.queueBrowserKeyEvent({...payload, controlKeys:0, released:false});
+        if (payload.scanCode) {
+          target.emulator.queueBrowserKeyEvent({...payload, controlKeys:0, released:true});
+        }
+      };
+      const sendKey = (name) => {
+        const payload = target?.buildVirtualKeyPayload(name);
+        send(payload);
+      };
+      const sendText = (text) => {
+        for (const char of text.replace(/\r\n?/g, "\n").normalize("NFC")) {
+          if (char === "\n") sendKey("Enter");
+          else {
+            const point = char.codePointAt(0);
+            const asciiCode = (point >= 32 && point <= 126) ? point :
+              KosEmu.gfx.kolibriText.encodeCp866CodePoint(point);
+            if (asciiCode >= 32 && asciiCode !== 127) send({asciiCode, scanCode:0});
+          }
+        }
+      };
+      const committedText = () => input.value.startsWith(anchor) ? input.value.slice(1) : input.value;
+      input.addEventListener("compositionstart", () => { composing = true; });
+      input.addEventListener("compositionend", (event) => {
+        composing = false;
+        clearTimeout(pending);
+        // Some IMEs finish composition before the last input event. Coalesce
+        // both notifications into one commit rather than replaying the text.
+        pending = setTimeout(() => {
+          pending = null;
+          sendText(event.data ?? committedText());
+          reset();
+        }, 0);
+      });
+      input.addEventListener("beforeinput", (event) => {
+        if (composing || event.isComposing || !event.cancelable) return;
+        const key = {"deleteContentBackward":"Backspace", "deleteContentForward":"Delete",
+          "insertLineBreak":"Enter", "insertParagraph":"Enter"}[event.inputType];
+        if (!key) return;
+        event.preventDefault();
+        sendKey(key);
+      });
+      input.addEventListener("input", (event) => {
+        if (composing || event.isComposing || pending !== null) return;
+        if (event.inputType === "deleteContentBackward") sendKey("Backspace");
+        else if (event.inputType === "deleteContentForward") sendKey("Delete");
+        else sendText(committedText());
+        reset();
+      });
+      const specialKeys = new Set(["Enter", "Backspace", "Delete", "ArrowLeft", "ArrowRight",
+        "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown", "Escape"]);
+      input.addEventListener("keydown", (event) => {
+        event.stopPropagation();
+        if (composing || event.isComposing || !specialKeys.has(event.key) ||
+            event.ctrlKey || event.metaKey || event.altKey) return;
+        event.preventDefault();
+        sendKey(event.key);
+      });
+      input.addEventListener("keyup", (event) => event.stopPropagation());
+      input.addEventListener("blur", () => {
+        button.setAttribute("aria-pressed", "false");
+        clearTimeout(pending);
+        pending = null;
+        composing = false;
+        target = null;
+        reset();
+      });
+      button.addEventListener("pointerdown", (event) => {
+        // Keep the textarea focused until the click decides whether to hide it.
+        if (document.activeElement === input) event.preventDefault();
+      });
+      button.addEventListener("click", () => {
+        if (document.activeElement === input) {
+          const previous = target;
+          input.blur();
+          previous?.focusShell();
+          return;
+        }
+        target = activeTarget();
+        if (!target) return;
+        reset();
+        // Directly inside the tap: Android and iOS require a user gesture.
+        input.focus({preventScroll:true});
+        button.setAttribute("aria-pressed", String(document.activeElement === input));
+      });
+      this.updateMobileKeyboard = () => {
+        const active = activeTarget();
+        button.disabled = !active;
+        if (target && active !== target) input.blur();
+      };
+      brand.after(button, input);
+      reset();
+    }
+
     onProcessVisualStateChanged() {
       this.syncDesktopSize();
+      this.updateMobileKeyboard?.();
       if (typeof this.app.updateSessionState === "function") {
         this.app.updateSessionState();
       }
