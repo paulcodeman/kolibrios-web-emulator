@@ -606,7 +606,18 @@
       },
 
       pushBufferedMouseEvent(x, y, buttons, inside, pressMask, releaseMask, wheelX, wheelY, moved, screenX, screenY, eventFlags) {
-        this.mouseEventBuffer.push({
+        const queue = this.mouseEventBuffer;
+        const previous = queue[queue.length - 1];
+        const hovering = moved && !buttons && !pressMask && !releaseMask && !wheelX && !wheelY;
+        const previousHover = previous && previous.moved && !previous.buttons &&
+          !previous.pressMask && !previous.releaseMask && !previous.scrollX && !previous.scrollY;
+        // Only coalesce unobserved, buttonless pointer motion within the same
+        // inside/outside state. A press already contains the new position.
+        // Never discard edges, wheel packets, or intermediate drag points.
+        if (previousHover && previous.inside === !!inside && (hovering || pressMask)) {
+          queue.pop();
+        }
+        queue.push({
           x: x | 0,
           y: y | 0,
           buttons: buttons & 0x1f,

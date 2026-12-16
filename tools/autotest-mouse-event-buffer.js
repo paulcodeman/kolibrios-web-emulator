@@ -130,6 +130,31 @@ try {
   assertEq(readMouse(3), 0x20000, "release packet and flags remain intact");
   assertEq(checkEvent(), 0, "no extra mouse event was synthesized");
 
+  clearMouseState();
+  emulator.eventMask = 0x27;
+  for (let x = 1; x <= 80; x++) {
+    emulator.setMouseState(x, 10, 0, true, 0, 0, 0, 0, true, x, 10);
+  }
+  assertEq(emulator.mouseEventBuffer.length, 1, "idle hover backlog stays bounded");
+  assertEq(checkEvent(), 6, "coalesced hover still notifies the guest");
+  assertEq(readMouse(1), (80 << 16) | 10, "latest hover coordinates are reported");
+  assertEq(checkEvent(), 0, "old positions are not replayed");
+  emulator.setMouseState(90, 10, 0, true, 0, 0, 0, 0, true, 90, 10);
+  emulator.setMouseState(91, 10, 1, true, 1, 0, 0, 0, false, 91, 10);
+  emulator.setMouseState(92, 10, 1, true, 0, 0, 0, 0, true, 92, 10);
+  emulator.setMouseState(93, 10, 1, true, 0, 0, 0, 0, true, 93, 10);
+  emulator.setMouseState(93, 10, 0, true, 0, 1, 0, 0, false, 93, 10);
+  emulator.setMouseState(93, 10, 0, true, 0, 0, 0, 1, false, 93, 10);
+  emulator.setMouseState(94, 10, 0, false, 0, 0, 0, 0, true, 94, 10);
+  emulator.setMouseState(95, 10, 0, true, 0, 0, 0, 0, true, 95, 10);
+  for (const [x, flags] of [[91, 0x101], [92, 1], [93, 1], [93, 0x10000],
+      [93, 0x8000], [94, 0], [95, 0]]) {
+    assertEq(checkEvent(), 6, "edge, drag, wheel or boundary remains queued");
+    assertEq(readMouse(1), (x << 16) | 10, "original significant packet coordinates");
+    assertEq(readMouse(3), flags, "original significant packet flags");
+  }
+  assertEq(checkEvent(), 0, "only the stale hover was subsumed by the press");
+
   console.log("Autotest OK: buffered mouse events preserve press, move, and release ordering.");
   process.exit(0);
 } catch (err) {
