@@ -20,6 +20,11 @@
   const TOUCH_LONG_PRESS_MOVE_TOLERANCE = 10;
   const TOUCH_WHEEL_STEP_PX = 24;
   const TOUCH_ARROW_APPS = new Set(["/sys/games/tetris"]);
+  const GAME_TOUCH_SWIPE_MIN_DISTANCE = 18;
+
+  function usesGameTouchArrows(process) {
+    return !!process && TOUCH_ARROW_APPS.has(process.processPath.toLowerCase());
+  }
   const CASCADE_STEP_X = 28;
   const CASCADE_STEP_Y = 24;
   const WINDOW_RESIZE_BORDER = 6;
@@ -426,20 +431,20 @@
     };
   }
 
-  function resolveSwipeDirection(dx, dy, durationMs, allowLongHold) {
+  function resolveSwipeDirection(dx, dy, durationMs, allowLongHold, minDistance = TOUCH_SWIPE_MIN_DISTANCE) {
     const elapsed = Math.max(0, durationMs | 0);
     const absX = Math.abs(dx | 0);
     const absY = Math.abs(dy | 0);
     if (!allowLongHold && elapsed > TOUCH_SWIPE_MAX_DURATION_MS) {
       return "";
     }
-    if (absX < TOUCH_SWIPE_MIN_DISTANCE && absY < TOUCH_SWIPE_MIN_DISTANCE) {
+    if (absX < minDistance && absY < minDistance) {
       return "";
     }
-    if (absX >= TOUCH_SWIPE_MIN_DISTANCE && absX >= (absY * TOUCH_SWIPE_AXIS_RATIO)) {
+    if (absX >= minDistance && absX >= (absY * TOUCH_SWIPE_AXIS_RATIO)) {
       return dx < 0 ? "ArrowLeft" : "ArrowRight";
     }
-    if (absY >= TOUCH_SWIPE_MIN_DISTANCE && absY >= (absX * TOUCH_SWIPE_AXIS_RATIO)) {
+    if (absY >= minDistance && absY >= (absX * TOUCH_SWIPE_AXIS_RATIO)) {
       return dy < 0 ? "ArrowUp" : "ArrowDown";
     }
     return "";
@@ -1530,7 +1535,7 @@
       this.touchPrimaryStartClientY = touch.clientY | 0;
       this.touchDeferredCapture = false;
       const arrowMode = this.manager.touchArrowMode ||
-        (!this.manager.touchPointerMode && TOUCH_ARROW_APPS.has(this.processPath.toLowerCase()));
+        (!this.manager.touchPointerMode && usesGameTouchArrows(this));
       this.touchSwipeEligible =
         arrowMode &&
         !this.rolledUp &&
@@ -1567,7 +1572,8 @@
         (this.touchSwipeLastX - this.touchSwipeStartX) | 0,
         (this.touchSwipeLastY - this.touchSwipeStartY) | 0,
         Date.now() - (this.touchSwipeStartMs || 0),
-        !!allowLongHold
+        !!allowLongHold || usesGameTouchArrows(this),
+        usesGameTouchArrows(this) ? GAME_TOUCH_SWIPE_MIN_DISTANCE : TOUCH_SWIPE_MIN_DISTANCE
       );
     }
 
@@ -5353,8 +5359,44 @@
       return resized;
     }
 
+    updateTouchGameControls() {
+      const process = this.getActiveProcess();
+      const visible = !!navigator.maxTouchPoints && !this.touchPointerMode &&
+        usesGameTouchArrows(process) && process.displayReady &&
+        !process.rolledUp && !process.minimized && !process.stopped;
+      if (!this.touchGameControls && visible) {
+        const controls = document.createElement("div");
+        controls.className = "workspace-touch-game-controls";
+        controls.setAttribute("role", "group");
+        controls.setAttribute("aria-label", "Game controls");
+        for (const [arrow, icon, label] of [
+          ["ArrowLeft", "←", "Move left"],
+          ["ArrowUp", "↑", "Rotate"],
+          ["ArrowDown", "↓", "Drop"],
+          ["ArrowRight", "→", "Move right"]
+        ]) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = icon;
+          button.setAttribute("aria-label", label);
+          button.addEventListener("click", () => {
+            const active = this.getActiveProcess();
+            if (!controls.hidden && usesGameTouchArrows(active) && active.displayReady &&
+                !active.stopped && !active.minimized && !active.rolledUp) {
+              active.tapVirtualKey(arrow);
+            }
+          });
+          controls.appendChild(button);
+        }
+        this.workspaceEl.appendChild(controls);
+        this.touchGameControls = controls;
+      }
+      if (this.touchGameControls) this.touchGameControls.hidden = !visible;
+    }
+
     onProcessVisualStateChanged() {
       this.syncDesktopSize();
+      this.updateTouchGameControls();
       if (typeof this.app.updateSessionState === "function") {
         this.app.updateSessionState();
       }

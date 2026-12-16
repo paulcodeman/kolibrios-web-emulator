@@ -228,6 +228,6 @@ still for about half a second for a right click, and drag with one finger as
 you would with the left mouse button held down. Move two fingers together to
 scroll horizontally or vertically in applications that accept the mouse wheel.
 The bundled Tetris uses one-finger swipes for the arrow keys automatically.
-Taps still click its buttons, and swipes outside the game keep normal pointer
-controls. Use `?touch=arrows` to force arrow swipes for other keyboard games, or
+On touch screens it also shows arrow buttons when active. Taps still click
+the game's own buttons, and swipes outside it keep normal pointer controls. Use `?touch=arrows` to force arrow swipes for other keyboard games, or
 `?touch=mouse` to force normal pointer controls everywhere.

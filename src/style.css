@@ -465,7 +465,40 @@ body.storage-page .workspace-window-canvas {
   pointer-events: auto;
 }
 
-body.storage-page .workspace-window {
+body.storage-page /* Touch buttons live outside the guest canvas, above the taskbar. */
+.workspace-touch-game-controls:not([hidden]) {
+  position: absolute;
+  z-index: 2147483000;
+  bottom: 40px;
+  inset-inline: 8px;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
+  display: flex;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 9px;
+  background: #101822ee;
+  box-shadow: 0 2px 10px #0006;
+}
+
+.workspace-touch-game-controls button {
+  min-width: 46px;
+  min-height: 46px;
+  border: 1px solid #6b8197;
+  border-radius: 6px;
+  color: #fff;
+  background: #293d51;
+  font: 24px/1 system-ui, sans-serif;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.workspace-touch-game-controls button:active {
+  background: #3e668e;
+}
+
+.workspace-window {
   z-index: 24;
 }
 
