@@ -42,7 +42,9 @@ test("touch window supports taps, right click, drag, and two-finger scroll", asy
 
   await reset();
   await send("touchStart", pt(1, x, y));
-  await expect.poll(edges, {timeout: 2000}).toEqual([[2,0],[0,2]]);
+  await expect.poll(edges, {timeout: 2000}).toEqual([[2,0]]);
+  await page.waitForTimeout(100);
+  expect(await edges()).toEqual([[2,0]]);
   await send("touchEnd");
   await flush();
   expect(await edges()).toEqual([[2,0],[0,2]]);
@@ -77,6 +79,12 @@ test("touch window supports taps, right click, drag, and two-finger scroll", asy
   await send("touchCancel");
   await page.waitForTimeout(590);
   expect(await edges()).toEqual([]);
+
+  await send("touchStart", pt(1, x, y));
+  await expect.poll(edges).toEqual([[2,0]]);
+  await send("touchCancel");
+  await flush();
+  expect(await edges()).toEqual([[2,0],[0,2]]);
 });
 
 test("desktop two-finger scroll stays a scroll when one finger lifts", async ({page, context}) => {
@@ -123,4 +131,83 @@ test("desktop two-finger scroll stays a scroll when one finger lifts", async ({p
     touchId: window.__app.sessionManager.desktopTouchId
   }));
   expect(result).toEqual({events: [[0,0,0,false,0,2]],touchId:null});
+});
+
+test("CEdit keeps the context menu open after a touch selection and hold", async ({page, context}) => {
+  await page.goto(pathToFileURL(path.resolve(__dirname, "../launcher.html")).href,
+    {waitUntil: "domcontentloaded"});
+  await page.waitForFunction(() => window.__app?.sessionManager?.processes.some(
+    (p) => /\/@TASKBAR$/i.test(p.displayPath) && p.emulator?.windowDefined));
+  const file = "/tmp0/1/touch-selection.c";
+  const initial = [
+    "int main() {", "    int alpha = 123456789;", "    int beta = 987654321;",
+    "    return alpha - beta;", "}", ""
+  ].join("\r\n");
+  const pid = await page.evaluate(async ({file, initial}) => {
+    const app = window.__app;
+    const created = app.browserFsRoot.mutationProvider(
+      "create-file", file, {data: new TextEncoder().encode(initial)});
+    if (created.errorCode !== 0) throw new Error("Cannot write CEdit fixture");
+    const editor = await app.sessionManager.launchPathAsync(
+      "/sys/DEVELOP/CEDIT", {activate: true, processArgs: file});
+    return editor.pid;
+  }, {file, initial});
+  await page.waitForFunction(pid => {
+    const p = window.__app.sessionManager.processByPid.get(pid);
+    return p?.displayReady && p.emulator.windowTitle?.includes("touch-selection.c") &&
+      p.emulator.buttons.length > 20;
+  }, pid);
+  const position = await page.evaluate(pid => {
+    const p = window.__app.sessionManager.processByPid.get(pid);
+    const r = p.shellEl.getBoundingClientRect();
+    return {x:r.x, y:r.y, displayPath:p.displayPath};
+  }, pid);
+  const client = await context.newCDPSession(page);
+  const send = (type, x, y) => client.send("Input.dispatchTouchEvent", {
+    type, touchPoints: x == null ? [] : [{id:1, x:Math.round(x), y:Math.round(y)}]
+  });
+  const pointX = position.x + 26 + 8 * 16;
+  const pointY = position.y + 134;
+  const selectionPixel = () => page.evaluate(pid => {
+    const p = window.__app.sessionManager.processByPid.get(pid);
+    const surface = p.emulator.surface;
+    return surface.buffer32[186 + 139 * surface.width];
+  }, pid);
+  const initialPixel = await selectionPixel();
+  await send("touchStart", pointX, pointY);
+  await send("touchMove", pointX + 13, pointY);
+  await page.waitForTimeout(180); // CEdit waits before extending a selection.
+  for (let i=2; i<=10; i++) {
+    await send("touchMove", pointX + 72 * i / 10, pointY);
+    await page.waitForTimeout(45);
+  }
+  await send("touchEnd");
+  await expect.poll(selectionPixel).not.toBe(initialPixel);
+  const selectedPixel = await selectionPixel();
+
+  const getPopup = () => page.evaluate(({pid, displayPath}) => {
+    const session = window.__app.sessionManager;
+    const popup = session.processes.find(p => p.pid !== pid &&
+      p.displayPath === displayPath && p.displayReady && !p.removed && p.active);
+    if (!popup) return null;
+    const rect = popup.shellEl.getBoundingClientRect();
+    return {pid:popup.pid, x:rect.x, y:rect.y};
+  }, {pid, displayPath:position.displayPath});
+  await send("touchStart", pointX + 32, pointY);
+  await expect.poll(getPopup, {timeout: 3000}).not.toBeNull();
+  const menu = await getPopup();
+  await page.waitForTimeout(300);
+  expect(await getPopup()).toEqual(menu);
+  await send("touchEnd");
+  expect(await getPopup()).toEqual(menu);
+
+  // Cut via the guest menu, then save via the toolbar. Checking the file
+  // proves that the selection survived and that the popup accepted touch.
+  await page.touchscreen.tap(menu.x + 28, menu.y + 52);
+  await expect.poll(getPopup).toBeNull();
+  await expect.poll(selectionPixel).not.toBe(selectedPixel);
+  await page.touchscreen.tap(position.x + 84, position.y + 62);
+  await expect.poll(() => page.evaluate(file => new TextDecoder().decode(
+    window.__app.browserFsRoot.fileProvider(file)), file))
+    .toBe(initial.replace("123456789", ""));
 });

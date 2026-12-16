@@ -636,7 +636,6 @@
       this.touchPrimaryMouseActive = false;
       this.touchSecondaryMouseActive = false;
       this.touchLongPressTimer = 0;
-      this.touchLongPressReleaseTimer = 0;
       this.touchLongPressTriggered = false;
       this.touchLongPressEligible = false;
       this.touchPrimaryStartClientX = 0;
@@ -1492,10 +1491,6 @@
         clearTimeout(this.touchLongPressTimer);
         this.touchLongPressTimer = 0;
       }
-      if (this.touchLongPressReleaseTimer) {
-        clearTimeout(this.touchLongPressReleaseTimer);
-        this.touchLongPressReleaseTimer = 0;
-      }
       this.touchSwipeStartX = 0;
       this.touchSwipeStartY = 0;
       this.touchSwipeLastX = 0;
@@ -1623,36 +1618,9 @@
         this.touchSecondaryMouseActive = true;
         this.touchLongPressTriggered = true;
         this.touchSwipeMouseSuppressed = true;
-        this.scheduleTouchLongPressRelease(sourceEvent, touchPoint);
+        // Keep the right button down until lift/cancel, like a mouse.
+        // An early synthetic release can dismiss a guest popup while it opens.
       }, TOUCH_LONG_PRESS_DELAY_MS);
-    }
-
-    scheduleTouchLongPressRelease(event, touch) {
-      if (this.touchLongPressReleaseTimer) {
-        clearTimeout(this.touchLongPressReleaseTimer);
-        this.touchLongPressReleaseTimer = 0;
-      }
-      if (!this.touchSecondaryMouseActive || this.captureMode !== "app") {
-        return;
-      }
-      const sourceEvent = event || null;
-      const point = touch
-        ? { clientX: touch.clientX | 0, clientY: touch.clientY | 0 }
-        : { clientX: this.touchSwipeLastX | 0, clientY: this.touchSwipeLastY | 0 };
-      const targetTouchId = this.activeTouchId === null ? null : (this.activeTouchId | 0);
-      this.touchLongPressReleaseTimer = setTimeout(() => {
-        this.touchLongPressReleaseTimer = 0;
-        if (
-          !this.touchSecondaryMouseActive ||
-          this.captureMode !== "app" ||
-          this.activeTouchId === null ||
-          targetTouchId === null ||
-          (this.activeTouchId | 0) !== targetTouchId
-        ) {
-          return;
-        }
-        this.releaseTouchSecondaryMouse(sourceEvent, point);
-      }, TOUCH_LONG_PRESS_RELEASE_DELAY_MS);
     }
 
     ensureTouchPrimaryMouseDown(event) {
@@ -1686,10 +1654,6 @@
     releaseTouchSecondaryMouse(event, touch) {
       if (!this.touchSecondaryMouseActive || this.captureMode !== "app") {
         return false;
-      }
-      if (this.touchLongPressReleaseTimer) {
-        clearTimeout(this.touchLongPressReleaseTimer);
-        this.touchLongPressReleaseTimer = 0;
       }
       const releaseEvent = createSyntheticPointerEvent(event, touch, 0, 2);
       this.forwardMouseEvent(releaseEvent, 0, 0x02, false, 0, 0, this.getPointerInfo(releaseEvent).inside);
