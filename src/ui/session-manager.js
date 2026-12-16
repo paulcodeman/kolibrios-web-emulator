@@ -5129,6 +5129,9 @@
         right: Math.min(desktop.width - 1, (process.actualX + process.windowWidth - 1) | 0),
         bottom: Math.min(desktop.height - 1, (process.actualY + process.getVisibleHeight() - 1) | 0)
       } : null;
+      const activeClosed = this.activeProcess === process;
+      const previousStack = exposed ? this.getVisibleWindowStack() : [];
+      const stackIndex = previousStack.indexOf(process);
       const index = this.processes.indexOf(process);
       if (index >= 0) {
         this.processes.splice(index, 1);
@@ -5146,6 +5149,30 @@
         this.onProcessVisualStateChanged();
       }
       this.queueSiblingRedraw(threadGroupId, slot);
+      // The DOM compositor automatically uncovers existing pixels, but a
+      // Kolibri guest also expects an OS redraw event after a window closes.
+      // Send it after focus is restored and after the closed guest's shared
+      // memory has been synchronized, so popups can return their result.
+      const redraw = new Set(activeClosed && next && exposed ? [next] : []);
+      if (stackIndex >= 0 && exposed.right >= exposed.left && exposed.bottom >= exposed.top) {
+        for (const window of previousStack.slice(stackIndex + 1)) {
+          if (window.displayReady && window.actualX <= exposed.right &&
+              window.actualX + window.windowWidth > exposed.left &&
+              window.actualY <= exposed.bottom &&
+              window.actualY + window.getVisibleHeight() > exposed.top) {
+            redraw.add(window);
+          }
+        }
+      }
+      for (const window of redraw) {
+        const emulator = window.emulator;
+        if (!window.removed && window.displayReady &&
+            (!threadGroupId || (window.threadGroupId >>> 0) !== threadGroupId) &&
+            emulator?.running && (emulator.eventMask & 1)) {
+          emulator.queueEvent(1);
+          emulator.wakeExecution();
+        }
+      }
       if (exposed && exposed.left <= exposed.right && exposed.top <= exposed.bottom) {
         this.desktopLastDraw = exposed;
         this.queueDesktopRedrawEvent();
