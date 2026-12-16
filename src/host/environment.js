@@ -532,10 +532,19 @@
       setMouseState(x, y, buttons, inside, pressMask, releaseMask, wheelX, wheelY, moved, screenX, screenY) {
         this.setMousePosition(x, y, inside, screenX, screenY);
         this.mouseButtons = buttons & 0x1f;
-        const eventFlags =
+        let eventFlags =
           (((pressMask & 0x1f) << 8) | ((releaseMask & 0x1f) << 16)) >>> 0 |
           (wheelY ? (1 << 15) : 0) |
           (wheelX ? (1 << 23) : 0);
+        if (pressMask & 1) {
+          const now = this.getWallClockMs();
+          const interval = (this.hostSession?.mouseDoubleClickDelay ?? this.mouseDoubleClickDelay) * 10;
+          const previous = this.lastLeftMousePressAt;
+          if (previous != null && now >= previous && now - previous <= interval) {
+            eventFlags |= 1 << 24;
+          }
+          this.lastLeftMousePressAt = now;
+        }
         let buttonEventQueued = false;
         // A new native mouse packet replaces the previous button flags.
         // Buffered events restore their own packet when the guest dequeues them.

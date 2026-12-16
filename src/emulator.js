@@ -3649,6 +3649,7 @@ class Emulator {
     this.mouseSpeedDivider = 4;
     this.mouseSensitivity = 3;
     this.mouseDoubleClickDelay = 50;
+    this.lastLeftMousePressAt = null;
     this.keyboardMode = 0;
     this.controlKeyState = 0;
     this.keyBuffer = [];
@@ -3919,6 +3920,7 @@ class Emulator {
     this.mouseSpeedDivider = 4;
     this.mouseSensitivity = 3;
     this.mouseDoubleClickDelay = 50;
+    this.lastLeftMousePressAt = null;
     this.keyboardMode = 0;
     this.controlKeyState = 0;
     this.keyBuffer.length = 0;

@@ -667,6 +667,7 @@
       this.shellEl.addEventListener("touchstart", (event) => this.handleTouchStart(event), { passive: false });
       this.shellEl.addEventListener("wheel", (event) => this.handleWheel(event), { passive: false });
       this.shellEl.addEventListener("contextmenu", (event) => event.preventDefault());
+      this.shellEl.addEventListener("auxclick", (event) => event.preventDefault());
       this.shellEl.addEventListener("dblclick", (event) => this.handleDoubleClick(event));
       this.shellEl.addEventListener("keydown", (event) => this.handleKeyDown(event));
       this.shellEl.addEventListener("keyup", (event) => this.handleKeyUp(event));
@@ -1434,7 +1435,7 @@
         this.forwardMouseEvent(releaseEvent, 0, 0x02, false, 0, 0, this.getPointerInfo(releaseEvent).inside);
         this.touchSecondaryMouseActive = false;
       }
-      if (this.captureMode === "app" && this.touchPrimaryMouseActive && !this.touchSwipeMouseSuppressed) {
+      if (this.captureMode === "app" && this.captureButtonMask && !this.touchSwipeMouseSuppressed) {
         this.manager.forwardGlobalMouseEvent(
           this.emulator.mouseScreenX | 0,
           this.emulator.mouseScreenY | 0,
@@ -1853,6 +1854,14 @@
       if (!mask) {
         return;
       }
+      if (this.captureMode) {
+        event.preventDefault();
+        if (this.captureMode === "app" && !(this.captureButtonMask & mask)) {
+          this.captureButtonMask |= mask;
+          this.forwardMouseEvent(event, mask, 0, false, 0, 0);
+        }
+        return;
+      }
       this.manager.setActiveProcess(this);
       this.focusShell();
       const pointer = this.getPointerInfo(event);
@@ -2005,6 +2014,10 @@
     }
 
     handleDocumentMouseUp(event) {
+      const released = getDomButtonMask(event.button);
+      if (this.captureMode !== "app" && released && !(released & this.captureButtonMask)) {
+        return;
+      }
       if (this.captureMode === "drag") {
         this.endCapture();
         return;
@@ -2024,9 +2037,14 @@
         return;
       }
       if (this.captureMode === "app") {
-        const mask = getDomButtonMask(event.button) || this.captureButtonMask;
+        // The last button pressed must not replace the first capture.
+        const held = getDomButtonsMask(event.buttons);
+        const mask = this.captureButtonMask & ~held;
+        if (!mask) return;
+        event.preventDefault();
+        this.captureButtonMask &= held;
         this.forwardMouseEvent(event, 0, mask, false, 0, 0, this.getPointerInfo(event).inside);
-        if ((getDomButtonsMask(event.buttons) & this.captureButtonMask) === 0) {
+        if (!this.captureButtonMask) {
           this.endCapture();
         }
       }
@@ -2450,6 +2468,7 @@
       this.fontSmoothingMode = 1;
       this.fontSizePx = 9;
       this.speakerDisabled = false;
+      this.mouseDoubleClickDelay = 50;
       this.speakerAudioContext = null;
       this.speakerAudioOutput = null;
       this.pcmAudioOutput = null;

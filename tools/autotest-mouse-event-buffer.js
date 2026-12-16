@@ -54,6 +54,7 @@ function clearMouseState() {
   emulator.mouseButtons = 0;
   emulator.mouseButtonsAtLastEvent = null;
   emulator.mousePollingAfterSleep = false;
+  emulator.lastLeftMousePressAt = null;
   emulator.mouseEventFlags = 0;
   emulator.mouseScrollX = 0;
   emulator.mouseScrollY = 0;
@@ -154,6 +155,28 @@ try {
     assertEq(readMouse(3), flags, "original significant packet flags");
   }
   assertEq(checkEvent(), 0, "only the stale hover was subsumed by the press");
+
+  clearMouseState();
+  let time = 100;
+  emulator.getWallClockMs = () => time;
+  emulator.hostSession.mouseDoubleClickDelay = 5;
+  emulator.setMouseState(16, 20, 1, true, 1, 0, 0, 0, false, 16, 20);
+  assertEq(checkEvent(), 6, "first left press is posted");
+  assertEq(readMouse(3), 0x101, "first press is not a double click");
+  emulator.setMouseState(16, 20, 0, true, 0, 1, 0, 0, false, 16, 20);
+  assertEq(checkEvent(), 6, "first release is posted");
+  time += 50;
+  emulator.setMouseState(16, 20, 1, true, 1, 0, 0, 0, false, 16, 20);
+  emulator.setMouseState(16, 20, 0, true, 0, 1, 0, 0, false, 16, 20);
+  assertEq(checkEvent(), 6, "second press survives a queued release");
+  assertEq(readMouse(2), 1, "held buttons do not include event flags");
+  assertEq(readMouse(3), 0x1000101, "second left press reports KolibriOS double-click bit");
+  assertEq(checkEvent(), 6, "second release is posted");
+  assertEq(readMouse(3), 0x10000, "release does not retain the double-click flag");
+  time += 51;
+  emulator.setMouseState(16, 20, 1, true, 1, 0, 0, 0, false, 16, 20);
+  assertEq(checkEvent(), 6, "late press is posted");
+  assertEq(readMouse(3), 0x101, "outside configured interval there is no double click");
 
   console.log("Autotest OK: buffered mouse events preserve press, move, and release ordering.");
   process.exit(0);

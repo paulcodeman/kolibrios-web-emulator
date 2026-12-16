@@ -3859,12 +3859,15 @@
                 this.writeReg(REG.EAX, 0);
                 return;
               case 6:
-                this.writeReg(REG.EAX, (this.mouseDoubleClickDelay | 0) >>> 0);
+                this.writeReg(REG.EAX, (this.hostSession?.mouseDoubleClickDelay ?? this.mouseDoubleClickDelay) >>> 0);
                 return;
-              case 7:
-                this.mouseDoubleClickDelay = Math.max(1, this.readReg(REG.EDX) & 0xff) >>> 0;
+              case 7: {
+                const delay = this.readReg(REG.EDX) & 0xff;
+                this.mouseDoubleClickDelay = delay;
+                if (this.hostSession) this.hostSession.mouseDoubleClickDelay = delay;
                 this.writeReg(REG.EAX, 0);
                 return;
+              }
               default:
                 break;
             }
