@@ -718,12 +718,21 @@
         const block = this.basicBlockCache.get(start);
         // A direct CALL terminates a block, so a loop starting with one
         // has no normal cache entry. The compiler can still inline it.
+        let indexedFillProbe = false;
         if (!block) {
           if (this.cpu.mem[start]!==0xe8 || this.callLoopCache.has(start) ||
               this.noteBasicBlockHotness(start)!==64) return;
-        } else if (block.wasmLoop || block.integerWarmup <= 0 || --block.integerWarmup !== 0) return;
+        } else {
+          if (block.wasmLoop || block.integerWarmup <= 0) return;
+          const remaining = --block.integerWarmup;
+          // Try the cheap indexed-fill recognizer once before this code
+          // can be taken over by warmed straight-line blocks.
+          indexedFillProbe = remaining === 32 && end-start === 34;
+          if (remaining !== 0 && !indexedFillProbe) return;
+        }
         try {
-          const run = KosEmu.emu.compileIntegerLoop(this, start, end, shared) ||
+          const run = indexedFillProbe ? KosEmu.emu.compileIndexedFill?.(this,start,end,shared) :
+            KosEmu.emu.compileIntegerLoop(this, start, end, shared) ||
             KosEmu.emu.compileHotInteger?.(this,start,end);
           if (!run) return;
           if (block) {

@@ -106,6 +106,46 @@ for (const test of [
   js.stop();
 }
 
+// Some stack-based compilers place the increment before the body of an
+// unsigned indexed fill. Match the entire region and preserve slice state.
+for (const test of [
+  {index:0,w:600,h:200,budget:6301, bulk:true},
+  {index:6,w:12,h:2,budget:395,bulk:true}, // partial slice two instructions before next iteration
+  {index:0,w:0,h:200,budget:325},
+  {index:2,w:3,h:1,budget:97}, // one eligible iteration, don't batch
+  {index:0,w:0x80000001,h:2,budget:115}, // low 32 bits of IMUL
+  {index:0,w:20,h:6,budget:720,ptr:0x5801}, // unaligned
+  {index:0,w:20,h:6,budget:60,ptr:0x3100}, // stack local alias
+  {index:0,w:20,h:6,budget:54,ptr:0x3018}, // overwrite the data field
+  {index:0,w:20,h:6,budget:46,ptr:0x1850}, // self-modifying loop
+  {index:0x40000000,w:0x40000001,h:1,budget:71}, // index shift wraps
+]) {
+  const addr=0x1850, ebp=0x3100, object=0x3000;
+  const bytes=[0x8b,0x45,0x0c,0x8b,0x4d,0x10,0x0f,0xaf,0xc1,0x8b,0x4d,0xfc,0x39,0xc1,
+    0x0f,0x83,0x27,0,0,0,0xe9,0x0b,0,0,0,0x8b,0x45,0xfc,0x89,0xc1,0x40,0x89,0x45,0xfc,0xeb,0xdc,
+    0x8b,0x45,0x08,0x83,0xc0,0x18,0x8b,0x4d,0xfc,0xc1,0xe1,2,0x8b,0x10,0x01,0xca,
+    0x8b,0x45,0x14,0x89,0x02,0xeb,0xde,0xeb,0xfe];
+  function run(backend) {
+    const emu=create(backend);
+    const {mem,regs,view}=emu.cpu;
+    mem.set(bytes,addr);
+    regs.set([3,5,7,9,0x3500,ebp,15,17,addr,0x603]);
+    for (const [off,value] of [[-4,test.index],[8,object],[12,test.w],[16,test.h],[20,0xa1b2c3d4]]) {
+      view.setUint32(ebp+off,value,true);
+    }
+    view.setUint32(object+0x18,test.ptr??0x5800,true);
+    emu._perfCalibrated=true;
+    emu.maxInstructions=emu.backgroundMaxInstructions=test.budget;
+    emu.step();
+    return emu;
+  }
+  const auto=run("auto"),js=run("js");
+  compare(js,auto);
+  assert.equal(!!auto.bulkFillIterations,!!test.bulk,JSON.stringify(test));
+  auto.stop();
+  js.stop();
+}
+
 // A short forward-exit loop clears one dword in each two-dword
 // record. The first dword must remain unchanged, even across a batch exit.
 for (const budget of [6121,9013,25013]) {

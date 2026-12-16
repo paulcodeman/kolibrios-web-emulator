@@ -21,6 +21,72 @@
   const LEGACY_DLL_LOAD_ERROR_ENTRY_NOT_FOUND = 0x101;
   const LEGACY_DLL_INIT_MAX_STEPS = 1000000;
 
+  // Match the exact stock packed libimg and its known MMX blend semantics.
+  // Leave mounted/replaced libraries and all other versions on guest code.
+  function isStockLibimg(path,bytes) {
+    if (path.toLowerCase() !== "/sys/lib/libimg.obj" || bytes.length !== 30295) return false;
+    const asset=KosEmu.assets?.builtinKolibriRoot?.files?.find(x=>x.path.toLowerCase()==="/lib/libimg.obj");
+    if (!asset?.base64 || typeof atob !== "function") return false;
+    const packed=atob(asset.base64);
+    if(packed.length!==bytes.length) return false;
+    let crc=-1;
+    for(let i=0;i<bytes.length;i++) {
+      if(packed.charCodeAt(i)!==bytes[i])return false;
+      crc^=bytes[i];
+      for(let b=0;b<8;b++) crc=(crc>>>1)^(-(crc&1)&0xedb88320);
+    }
+    return (~crc>>>0)===0x65888741;
+  }
+
+  // With binary source alpha and opaque destination, the bundled libimg
+  // changes only opaque source pixels. Preflight the entire rectangle so
+  // partial alpha, aliasing and unsupported inputs retain native semantics.
+  function blendOpaqueMask(context) {
+    const fallback=()=>this.continueAtOriginalDllExport(context);
+    const {u32,mem,regs,view}=this.cpu;
+    if(!u32 || u32.buffer!==mem.buffer || u32.byteOffset!==mem.byteOffset ||
+        this.segDS || this.segES || this.segSS || (regs[9]&0x400) ||
+        !this.canUseFlatBulkMemory(context.argPtr,32,32)) return fallback();
+    const p=context.argPtr, b=view.getUint32(p,true), t=view.getUint32(p+4,true);
+    if(!b||!t||!this.canUseFlatBulkMemory(b,28,32)||!this.canUseFlatBulkMemory(t,28,32)||
+        view.getUint32(b+20,true)!==3||view.getUint32(t+20,true)!==3) return fallback();
+    const dx=view.getInt32(p+8,true),dy=view.getInt32(p+12,true);
+    const sx=view.getInt32(p+16,true),sy=view.getInt32(p+20,true);
+    const w=view.getInt32(p+24,true),h=view.getInt32(p+28,true);
+    const dw=view.getUint32(b+4,true),dh=view.getUint32(b+8,true);
+    const sw=view.getUint32(t+4,true),sh=view.getUint32(t+8,true);
+    if(w<=0||h<=0||dx<0||dy<0||sx<0||sy<0||dx+w>dw||dy+h>dh||sx+w>sw||sy+h>sh||
+        w*h>65536) return fallback();
+    const dst0=view.getUint32(b+24,true),src0=view.getUint32(t+24,true);
+    if(!dst0||!src0||(dst0&3)||(src0&3)) return fallback();
+    const dst=dst0/4+dy*dw+dx, src=src0/4+sy*sw+sx;
+    const de=dst+(h-1)*dw+w,se=src+(h-1)*sw+w;
+    if((dst<se&&src<de)||de*4>mem.length||se*4>mem.length||
+        de*4-dst0>(this.heapAllocs?.get(dst0)||0)||se*4-src0>(this.heapAllocs?.get(src0)||0)||
+        !this.canUseFlatBulkMemory(dst*4,(de-dst)*4,32)||
+        !this.canUseFlatBulkMemory(src*4,(se-src)*4,32)) return fallback();
+    for(let y=0,d=dst,s=src;y<h;y++,d+=dw,s+=sw) for(let x=0;x<w;x++){
+      const a=u32[s+x]>>>24;
+      if((a!==0&&a!==255)||(u32[d+x]>>>24)!==255) return fallback();
+    }
+    for(let y=0,d=dst,s=src;y<h;y++,d+=dw,s+=sw){
+      this.invalidateBasicBlocksForWrite(d*4,w*4);
+      for(let x=0;x<w;x++) {
+        const pixel=u32[s+x];
+        if(pixel>>>24) {
+          const prev=u32[d+x];
+          // Stock MMX uses floor((255 * source + destination) / 256)
+          // per channel, not a fully opaque replacement.
+          const correction = ((pixel&255)>(prev&255)?1:0) |
+            ((pixel&0xff00)>(prev&0xff00)?0x100:0) |
+            ((pixel&0xff0000)>(prev&0xff0000)?0x10000:0);
+          u32[d+x]=pixel-correction;
+        }
+      }
+    }
+    return {eax:b};
+  }
+
   function alignValue(value, alignment) {
     const align = Math.max(1, alignment | 0);
     return Math.ceil((value >>> 0) / align) * align;
@@ -2164,6 +2230,11 @@
         };
         if (cacheKey) {
           this.loadedDllLibraries.set(cacheKey, loaded);
+        }
+        if (this.cpuBackend === "auto" && loaded.exportPtr && isStockLibimg(resolvedPath,rawData)) {
+          this.applyHostDllOverrideSet(loaded,"stock-libimg-mask",[
+            {name:"img_blend",argBytes:32,handler:blendOpaqueMask}
+          ]);
         }
         if (loaded.exportPtr && typeof this.applyHostLibraryOverrides === "function") {
           this.applyHostLibraryOverrides(loaded);

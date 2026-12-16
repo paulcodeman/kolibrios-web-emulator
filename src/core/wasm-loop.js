@@ -93,6 +93,7 @@
     const memory = memories.get(emu.cpu.mem);
     if (!memory) return null;
     if (plan.frameFill) return bindFrameFill(plan,emu,helpers);
+    if (plan.indexedFill) return bindIndexedFill(plan,emu,helpers);
     if (plan.region) return bindNested(plan,emu,helpers,memory);
     if (plan.stream) return bindStream(plan,emu,helpers,memory);
     return plan.simple ? bindSimple(plan, emu, helpers, memory) : bindInteger(plan, emu, helpers, memory);
@@ -1452,6 +1453,78 @@
     };
   }
 
+  // Indexed dword fill via a stack-local counter and a data field. The
+  // compiler lays out its increment before the body, beyond which a jump
+  // returns to that increment. Match the complete region, not just the
+  // bytes ending at the observed back edge and not any program address.
+  const indexedFillPattern = [
+    0x8b,0x45,null,0x8b,0x4d,null,0x0f,0xaf,0xc1,0x8b,0x4d,null,0x39,0xc1,
+    0x0f,0x83,0x27,0,0,0,0xe9,0x0b,0,0,0,
+    0x8b,0x45,null,0x89,0xc1,0x40,0x89,0x45,null,0xeb,0xdc,
+    0x8b,0x45,null,0x83,0xc0,null,0x8b,0x4d,null,0xc1,0xe1,2,
+    0x8b,0x10,0x01,0xca,0x8b,0x45,null,0x89,0x02,0xeb,0xde
+  ];
+  const indexedFillSites = [0,3,6,9,12,14,20,25,28,30,31,34,36,39,42,45,48,50,52,55,57];
+  function compileIndexedFill(emu,start,end,helpers) {
+    const {mem,view}=emu.cpu;
+    const after=start+indexedFillPattern.length;
+    if (end!==start+34 || after>mem.length ||
+        !indexedFillPattern.every((byte,i)=>byte===null || mem[start+i]===byte) ||
+        [27,33,44].some(i=>mem[start+i]!==mem[start+11])) return null;
+    const offsets=[2,5,11,38,54].map(i=>view.getInt8(start+i));
+    if(offsets.some((x,i)=>offsets.some((y,j)=>j<i && Math.abs(x-y)<4))) return null;
+    return remember({
+      indexedFill:true,start,end,after,codeStart:start,code:mem.slice(start,after),offsets,
+      field:view.getInt8(start+41),sites:indexedFillSites.map(i=>start+i)
+    },emu,helpers);
+  }
+
+  function bindIndexedFill(plan,emu,helpers) {
+    const {start,end,after,code,sites,offsets,field}=plan;
+    const {mem,view,u32}=emu.cpu;
+    if (!u32 || u32.buffer!==mem.buffer || u32.byteOffset!==mem.byteOffset) return null;
+    const [widthOff,heightOff,indexOff,objectOff,colorOff]=offsets;
+    const minOff=Math.min(...offsets),maxOff=Math.max(...offsets)+4;
+    const ops=indexedFillSites.length;
+    return function executeIndexedFill(budget) {
+      const regs=emu.cpu.regs;
+      if (budget<ops*2 || emu.cpu.mem!==mem || emu.segOverride || emu.segDS || emu.segSS || emu.addrSizeOverride===16 ||
+          regs[8]!==start || emu.traceOpcodes || emu.traceRegs) return 0;
+      for(let i=0;i<code.length;i++) if(mem[start+i]!==code[i]) return 0;
+      for(const site of sites) if(emu.syscallSiteSet.has(site)||emu.hostCallStubs?.has(site)) return 0;
+      const frame=regs[5],lo=frame+minOff,hi=frame+maxOff,indexAddr=frame+indexOff;
+      const limit=Math.min(mem.length,emu.memLimit>>>0);
+      if(lo<0 || hi>limit || (indexAddr<after && indexAddr+4>start)) return 0;
+      const fieldAddr=view.getUint32(frame+objectOff,true)+field;
+      if(fieldAddr<0 || fieldAddr+4>limit ||
+          (fieldAddr<indexAddr+4 && fieldAddr+4>indexAddr)) return 0;
+      const w=view.getUint32(frame+widthOff,true),h=view.getUint32(frame+heightOff,true);
+      // The x86 comparison uses the low 32 bits of IMUL. The final
+      // comparison (including its flags) still runs in the interpreter.
+      const total=Math.imul(w,h)>>>0,index=view.getUint32(indexAddr,true);
+      const count=Math.min(Math.floor(budget/ops),4096,total-index);
+      if(count<2 || index+count>0x40000000) return 0;
+      const first=view.getUint32(fieldAddr,true)+index*4, stop=first+4*count;
+      if((first&3) || stop>limit || stop/4>u32.length ||
+          (first<after && stop>start) || (first<hi && stop>lo) ||
+          (first<fieldAddr+4 && stop>fieldAddr)) return 0;
+      const color=view.getUint32(frame+colorOff,true);
+      emu.invalidateBasicBlocksForWrite(first,stop-first);
+      emu.invalidateBasicBlocksForWrite(indexAddr,4);
+      u32.fill(color,first/4,stop/4);
+      const next=index+count;
+      view.setUint32(indexAddr,next,true);
+      regs[0]=next;
+      regs[1]=next-1;
+      regs[2]=stop-4;
+      // The address computation did not carry; INC preserves that CF.
+      regs[9]=helpers.updateAddFlags32Js(regs[9],next-1,1,next)&~1;
+      emu.lastEip=end;
+      emu.bulkFillIterations+=count;
+      return count*ops;
+    };
+  }
+
   // Multi-block integer loops. Every internal branch consumes the flags of
   // its immediate predecessor. Preserve carry separately for DEC and
   // reconstruct arithmetic flags at the branch that ended the batch.
@@ -1472,6 +1545,10 @@
     const after = blockOnly ? end : end + (nearBranch ? 6 : mem[end] === 0xe9 ? 5 : shortCounter ? 3 : 2);
     if (!memory || after > mem.length || start >= end || after - start > 1024) return null;
     if (!blockOnly && after + (nearBranch || mem[end] === 0xe9 ? view.getInt32(after-4,true) : view.getInt8(after-1)) !== start) return null;
+    if (topTest && end-start===34) {
+      const fill=compileIndexedFill(emu,start,end,helpers);
+      if (fill) return fill;
+    }
     if (topTest && after-start===frameFillPattern.length) {
       const fill=compileFrameFill(emu,start,end,after,helpers);
       if (fill) return fill;
@@ -2476,6 +2553,7 @@
   globalThis.KosEmu.emu.compileHotInteger = compileHotInteger;
 
   globalThis.KosEmu.emu.reuseWasmCode = reuse;
+  globalThis.KosEmu.emu.compileIndexedFill = compileIndexedFill;
   globalThis.KosEmu.emu.compileIntegerLoop = compileIntegerLoop;
   globalThis.KosEmu.emu.compileWasmLoop = compile;
 })();
