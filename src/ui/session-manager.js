@@ -1385,6 +1385,7 @@
 
     focusShell() {
       if (this.shellEl && document.activeElement !== this.shellEl) {
+        this.manager.dismissMobileKeyboard?.();
         try {
           this.shellEl.focus({ preventScroll: true });
         } catch (err) {
@@ -5746,14 +5747,21 @@
         nativeKeyboard?.show?.();
         button.setAttribute("aria-pressed", "true");
       };
+      const dismissKeyboard = () => {
+        if (document.activeElement !== input) return;
+        // Manual keyboard policy does not hide on blur. Chromium requires
+        // the manual-policy input to still be focused when requesting hide.
+        nativeKeyboard?.hide?.();
+        input.blur();
+      };
+      this.dismissMobileKeyboard = dismissKeyboard;
       button.addEventListener("click", () => {
         // If Android ignored the automatic show request, the next tap should
         // retry it rather than spending that user gesture on hiding nothing.
         const autoWasBlocked = openedAutomatically && nativeKeyboard?.boundingRect?.height === 0;
         if (document.activeElement === input && !autoWasBlocked) {
           const previous = target;
-          nativeKeyboard?.hide?.();
-          input.blur();
+          dismissKeyboard();
           previous?.focusShell();
           return;
         }
@@ -5763,7 +5771,7 @@
       this.updateMobileKeyboard = () => {
         const active = activeTarget();
         button.disabled = !active;
-        if (target && active !== target) input.blur();
+        if (target && active !== target) dismissKeyboard();
         if (!active || seen.has(active)) return;
         seen.add(active);
         // Startup without a real interaction must not hijack input. On

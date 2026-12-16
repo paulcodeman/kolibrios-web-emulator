@@ -99,3 +99,47 @@ test("keyboard opens once when a saved program launches after a user gesture", a
   await expect(field).not.toBeFocused();
   expect(await page.evaluate(()=>window.keyboardRequests)).toEqual(["show","show","hide"]);
 });
+
+for (const close of ["window button", "guest exit"]) {
+  test(`system keyboard hides before losing input focus on ${close}`, async ({page}) => {
+    await page.addInitScript(() => {
+      window.keyboardRequests = [];
+      Object.defineProperty(navigator,"virtualKeyboard",{configurable:true,value:{
+        show:() => window.keyboardRequests.push(["show",true]),
+        hide:() => window.keyboardRequests.push(["hide",
+          document.activeElement?.classList.contains("workspace-mobile-keyboard-input")])
+      }});
+    });
+    await page.goto(pathToFileURL(path.resolve(__dirname, "../launcher.html")).href);
+    await page.waitForFunction(() => window.__app?.sessionManager?.processes.some(
+      p => /\/@TASKBAR$/i.test(p.displayPath) && p.displayReady));
+    const pid = await page.evaluate(async ()=>(await window.__app.sessionManager.launchPathAsync(
+      "/sys/DEVELOP/CEDIT",{activate:true})).pid);
+    await page.waitForFunction(pid=>{
+      const p=window.__app.sessionManager.processByPid.get(pid);
+      return p?.displayReady && p.emulator.buttons.length > 20;
+    },pid);
+    await page.getByRole("button",{name:"Show system keyboard"}).tap();
+    const field=page.getByRole("textbox",{name:"Type in the active KolibriOS window"});
+    await expect(field).toBeFocused();
+    if (close === "guest exit") {
+      await page.evaluate(pid=>{window.__app.sessionManager.processByPid.get(pid).stop("terminated");},pid);
+    } else {
+      const closePoint=await page.evaluate(pid=>{
+        const p=window.__app.sessionManager.processByPid.get(pid);
+        const r=p.shellEl.getBoundingClientRect();
+        // Locate the actual guest window chrome button within the viewport.
+        for (let y=6;y<19;y++) for (let x=p.windowWidth-12;x>=p.windowWidth-38;x--) {
+          if (r.left+x < innerWidth && p.hitTestChrome(x,y)==="close") {
+            return {x:r.left+x,y:r.top+y};
+          }
+        }
+        throw new Error("Cannot locate window close button");
+      },pid);
+      await page.touchscreen.tap(closePoint.x,closePoint.y);
+    }
+    await page.waitForFunction(pid=>!window.__app.sessionManager.processByPid.has(pid),pid);
+    await expect(field).not.toBeFocused();
+    expect(await page.evaluate(()=>window.keyboardRequests)).toEqual([["show",true],["hide",true]]);
+  });
+}
