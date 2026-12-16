@@ -1906,7 +1906,9 @@
             this.windowOriginY = this.autoFitWindow ? 0 : hostY;
             this.windowDefined = true;
             this.windowTitle = "";
-            this.surface.clear(0x000000);
+            if (windowStyle !== 1) {
+              this.surface.clear(0x000000);
+            }
             this.notifyWindowSize(outerWidth, outerHeight);
             if (this.notifyWindowGeometry) {
               this.notifyWindowGeometry(hostX, hostY, outerWidth, outerHeight);
@@ -1940,7 +1942,7 @@
             clientH = Math.max(0, drawHeight - headerHeight - 4);
           }
     
-          if (!noFill) {
+          if (!noFill && windowStyle !== 1) {
             this.fillRect(clientX, clientY, clientW, clientH, color);
           }
     
@@ -4356,7 +4358,7 @@
 
       applyCursorCss(css) {
         if (this.hostSession && typeof this.hostSession.setAppCursor === 'function') {
-          this.hostSession.setAppCursor(css || '');
+          this.hostSession.setAppCursor(css || '', this.processId >>> 0);
         }
       },
 

@@ -843,6 +843,15 @@ body.launcher-page .launcher-workspace::before {
   -webkit-touch-callout: none;
 }
 
+.workspace-window-no-background,
+.workspace-window-no-background.active {
+  box-shadow: none;
+}
+
+.workspace-window-no-background .workspace-window-shell {
+  background: transparent;
+}
+
 .workspace-window-shell[data-computing]::after {
   content: attr(data-computing);
   position: absolute;

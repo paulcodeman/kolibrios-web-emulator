@@ -89,9 +89,9 @@ class DisplaySurface {
 }
 
 class WebGLSurface extends DisplaySurface {
-  static tryCreate(canvas, width, height) {
+  static tryCreate(canvas, width, height, alpha) {
     const gl = canvas.getContext("webgl2", {
-      alpha: false,
+      alpha: !!alpha,
       antialias: false,
       premultipliedAlpha: false,
       // Emulator windows are often static until the next Kolibri redraw event.
@@ -498,10 +498,10 @@ class WebGLSurface extends DisplaySurface {
 }
 
 class Canvas2DSurface extends DisplaySurface {
-  constructor(canvas, width, height) {
+  constructor(canvas, width, height, alpha) {
     super();
     this.canvas = canvas;
-    const ctx = canvas.getContext("2d", { alpha: false });
+    const ctx = canvas.getContext("2d", { alpha: !!alpha });
     if (!ctx) {
       throw new Error("2D canvas context unavailable");
     }
@@ -600,7 +600,7 @@ class HeadlessSurface {
     const preferCanvas2D = !!(opts && opts.preferCanvas2D);
     if (!preferCanvas2D) {
       if (activeWebGLSurfaceCount < MAX_WEBGL_SURFACES) {
-        const webgl = WebGLSurface.tryCreate(canvas, width, height);
+        const webgl = WebGLSurface.tryCreate(canvas, width, height, opts?.alpha);
         if (webgl) {
           if (typeof webgl.verifyPresent === "function" && webgl.verifyPresent()) {
             log("WebGL2 surface enabled.");
@@ -619,7 +619,7 @@ class HeadlessSurface {
     } else {
       log("WebGL2 disabled for this surface, using 2D canvas.");
     }
-    const surface2d = new Canvas2DSurface(canvas, width, height);
+    const surface2d = new Canvas2DSurface(canvas, width, height, opts?.alpha);
     if (typeof surface2d.verifyPresent === "function" && !surface2d.verifyPresent()) {
       log("2D canvas surface verification failed.");
     }

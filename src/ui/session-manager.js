@@ -573,6 +573,7 @@
       this.zOrder = 0;
       this.captureMode = "";
       this.captureButtonMask = 0;
+      this.appCursor = "";
       this.dragOriginX = 0;
       this.dragOriginY = 0;
       this.dragMouseX = 0;
@@ -755,7 +756,15 @@
     attachDisplay() {
       const pending = this.surface;
       const w = pending.width, h = pending.height;
-      this.surface = createSurface(this.canvasEl, w, h, msg => this.log(msg));
+      // Style 1 defines the area without drawing a background. Keep hit
+      // testing on the window, but let undrawn pixels show the desktop.
+      const transparent = this.emulator.windowStyle === 1;
+      this.rootEl.classList.toggle("workspace-window-no-background", transparent);
+      this.surface = createSurface(this.canvasEl, w, h, msg => this.log(msg), { alpha: transparent });
+      if (transparent) {
+        this.surface.buffer32.fill(0);
+        this.surface.damageAll();
+      }
       this.emulator.surface = this.surface;
       this.chromeSurface = createOverlaySurface(this.chromeEl, w, h);
       if (pending.pixels || pending.clearColor !== null) {
@@ -1907,7 +1916,7 @@
           this.forwardMouseEvent(event, 0, 0, true, 0, 0, pointer.inside);
         }
       } else {
-        this.shellEl.style.cursor = "default";
+        this.shellEl.style.cursor = this.appCursor || "default";
         if (!this.stopped) {
           this.forwardMouseEvent(event, 0, 0, true, 0, 0, pointer.inside);
         }
@@ -3440,9 +3449,11 @@
       return this.desktopBackgroundData.slice();
     }
 
-    setAppCursor(cssCursor) {
-      if (this.shellEl) {
-        this.shellEl.style.cursor = cssCursor || 'default';
+    setAppCursor(cssCursor, processId) {
+      const process = this.processByPid.get(processId >>> 0);
+      if (process?.shellEl) {
+        process.appCursor = cssCursor || "";
+        process.shellEl.style.cursor = process.appCursor || "default";
       }
     }
 
@@ -3506,27 +3517,34 @@
       return true;
     }
 
-    renderDesktopBackground() {
+    renderDesktopBackground(rect) {
       if (!this.desktopSurface || !this.desktopSurface.buffer32) {
         return;
       }
       const surface = this.desktopSurface;
-      surface.damageAll?.();
       const width = surface.width | 0;
       const height = surface.height | 0;
+      const left = rect ? rect.left : 0;
+      const top = rect ? rect.top : 0;
+      const right = rect ? rect.right + 1 : width;
+      const bottom = rect ? rect.bottom + 1 : height;
+      if (rect) {
+        surface.markDirty?.(left, top, right - left, bottom - top);
+      } else {
+        surface.damageAll?.();
+      }
       if ((this.desktopBackgroundWidth | 0) <= 0 || (this.desktopBackgroundHeight | 0) <= 0 || !this.desktopBackgroundData.length) {
         const fill = packCanvasColor(DEFAULT_DESKTOP_COLOR, 255);
         const grid = packCanvasColor(DEFAULT_DESKTOP_GRID_COLOR, 255);
-        surface.buffer32.fill(fill);
-        for (let y = 0; y < height; y += 24) {
+        for (let y = top; y < bottom; y += 1) {
           const row = y * width;
-          for (let x = 0; x < width; x += 1) {
-            surface.buffer32[row + x] = grid;
-          }
-        }
-        for (let x = 0; x < width; x += 24) {
-          for (let y = 0; y < height; y += 1) {
-            surface.buffer32[(y * width) + x] = grid;
+          if (y % 24 === 0) {
+            surface.buffer32.fill(grid, row + left, row + right);
+          } else {
+            surface.buffer32.fill(fill, row + left, row + right);
+            for (let x = Math.ceil(left / 24) * 24; x < right; x += 24) {
+              surface.buffer32[row + x] = grid;
+            }
           }
         }
         return;
@@ -3536,13 +3554,13 @@
       const srcWidth = Math.max(1, this.desktopBackgroundWidth | 0);
       const srcHeight = Math.max(1, this.desktopBackgroundHeight | 0);
       const stretch = (this.desktopBackgroundMode | 0) === 2;
-      for (let y = 0; y < height; y += 1) {
+      for (let y = top; y < bottom; y += 1) {
         const sy = stretch
           ? Math.min(srcHeight - 1, Math.floor((y * srcHeight) / Math.max(1, height)))
           : (y % srcHeight);
         const dstRow = y * width;
         const srcRow = sy * srcWidth;
-        for (let x = 0; x < width; x += 1) {
+        for (let x = left; x < right; x += 1) {
           const sx = stretch
             ? Math.min(srcWidth - 1, Math.floor((x * srcWidth) / Math.max(1, width)))
             : (x % srcWidth);
@@ -3585,21 +3603,19 @@
       if (resized) {
         this.clampScreenWorkArea();
       }
-      this.renderDesktopBackground();
       const width = Math.max(1, this.desktopSurface ? (this.desktopSurface.width | 0) : 1);
       const height = Math.max(1, this.desktopSurface ? (this.desktopSurface.height | 0) : 1);
-      const next = rect || {
-        left: 0,
-        top: 0,
-        right: width - 1,
-        bottom: height - 1
-      };
-      this.desktopLastDraw = {
-        left: Math.max(0, Math.min(next.left | 0, width - 1)) | 0,
-        top: Math.max(0, Math.min(next.top | 0, height - 1)) | 0,
-        right: Math.max(0, Math.min(next.right | 0, width - 1)) | 0,
-        bottom: Math.max(0, Math.min(next.bottom | 0, height - 1)) | 0
-      };
+      const region = !resized && rect ? {
+        left: Math.max(0, rect.left | 0),
+        top: Math.max(0, rect.top | 0),
+        right: Math.min(rect.right | 0, width - 1),
+        bottom: Math.min(rect.bottom | 0, height - 1)
+      } : null;
+      if (region && (region.right < region.left || region.bottom < region.top)) {
+        return true;
+      }
+      this.renderDesktopBackground(region);
+      this.desktopLastDraw = region || { left: 0, top: 0, right: width - 1, bottom: height - 1 };
       this.presentDesktopSurface();
       this.queueDesktopRedrawEvent();
       return true;
@@ -5086,6 +5102,15 @@
       const threadGroupId = process.threadGroupId >>> 0;
       const slot = process.slot >>> 0;
       this.stopSpeakerPlayback(process.pid >>> 0);
+      // The desktop buffer survives browser window composition, but desktop
+      // clients still need the OS exposure event when a window goes away.
+      const desktop = this.desktopSurface;
+      const exposed = desktop && process.displayReady && !process.minimized ? {
+        left: Math.max(0, process.actualX | 0),
+        top: Math.max(0, process.actualY | 0),
+        right: Math.min(desktop.width - 1, (process.actualX + process.windowWidth - 1) | 0),
+        bottom: Math.min(desktop.height - 1, (process.actualY + process.getVisibleHeight() - 1) | 0)
+      } : null;
       const index = this.processes.indexOf(process);
       if (index >= 0) {
         this.processes.splice(index, 1);
@@ -5103,6 +5128,10 @@
         this.onProcessVisualStateChanged();
       }
       this.queueSiblingRedraw(threadGroupId, slot);
+      if (exposed && exposed.left <= exposed.right && exposed.top <= exposed.bottom) {
+        this.desktopLastDraw = exposed;
+        this.queueDesktopRedrawEvent();
+      }
     }
 
     syncDesktopSize() {
