@@ -621,9 +621,10 @@
         const previousHover = previous && previous.moved && !previous.buttons &&
           !previous.pressMask && !previous.releaseMask && !previous.scrollX && !previous.scrollY;
         // Only coalesce unobserved, buttonless pointer motion within the same
-        // inside/outside state. A press already contains the new position.
+        // inside/outside state. Preserve the final buttonless move before
+        // a press: drawing apps use it to start a new stroke at that point.
         // Never discard edges, wheel packets, or intermediate drag points.
-        if (previousHover && previous.inside === !!inside && (hovering || pressMask)) {
+        if (previousHover && previous.inside === !!inside && hovering) {
           queue.pop();
         }
         queue.push({

@@ -1646,7 +1646,12 @@
         this.captureButtonMask || 0x01,
         0
       );
-      this.forwardMouseEvent(downEvent, this.captureButtonMask || 0x01, 0, false, 0, 0, this.getPointerInfo(downEvent).inside);
+      // Reposition a buttonless pointer first, just as a physical mouse
+      // would. Drawing apps use this packet to set the next stroke's origin.
+      const moveEvent = createSyntheticPointerEvent(event, downEvent, 0, 0);
+      const inside = this.getPointerInfo(downEvent).inside;
+      this.forwardMouseEvent(moveEvent, 0, 0, true, 0, 0, inside);
+      this.forwardMouseEvent(downEvent, this.captureButtonMask || 0x01, 0, false, 0, 0, inside);
       this.touchPrimaryMouseActive = true;
       return true;
     }

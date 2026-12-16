@@ -148,13 +148,13 @@ try {
   emulator.setMouseState(93, 10, 0, true, 0, 0, 0, 1, false, 93, 10);
   emulator.setMouseState(94, 10, 0, false, 0, 0, 0, 0, true, 94, 10);
   emulator.setMouseState(95, 10, 0, true, 0, 0, 0, 0, true, 95, 10);
-  for (const [x, flags] of [[91, 0x101], [92, 1], [93, 1], [93, 0x10000],
+  for (const [x, flags] of [[90, 0], [91, 0x101], [92, 1], [93, 1], [93, 0x10000],
       [93, 0x8000], [94, 0], [95, 0]]) {
-    assertEq(checkEvent(), 6, "edge, drag, wheel or boundary remains queued");
+    assertEq(checkEvent(), 6, "hover before press, edge, drag, wheel or boundary remains queued");
     assertEq(readMouse(1), (x << 16) | 10, "original significant packet coordinates");
     assertEq(readMouse(3), flags, "original significant packet flags");
   }
-  assertEq(checkEvent(), 0, "only the stale hover was subsumed by the press");
+  assertEq(checkEvent(), 0, "all significant packets were consumed");
 
   clearMouseState();
   let time = 100;
