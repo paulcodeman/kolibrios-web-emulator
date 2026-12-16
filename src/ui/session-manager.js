@@ -17,7 +17,8 @@
   const TOUCH_SWIPE_MAX_DURATION_MS = 450;
   const TOUCH_LONG_PRESS_DELAY_MS = 520;
   const TOUCH_LONG_PRESS_RELEASE_DELAY_MS = 18;
-  const TOUCH_LONG_PRESS_MOVE_TOLERANCE = 24;
+  const TOUCH_LONG_PRESS_MOVE_TOLERANCE = 10;
+  const TOUCH_WHEEL_STEP_PX = 24;
   const CASCADE_STEP_X = 28;
   const CASCADE_STEP_Y = 24;
   const WINDOW_RESIZE_BORDER = 6;
@@ -382,6 +383,33 @@
     return null;
   }
 
+  function findScrollPair(event, primaryId) {
+    const touches = event.touches;
+    const primary = findTouchInList(touches, primaryId);
+    if (!primary || touches.length !== 2) return null;
+    const second = touches[0].identifier === primaryId ? touches[1] : touches[0];
+    return {
+      secondId: second.identifier,
+      x: (primary.clientX + second.clientX) / 2,
+      y: (primary.clientY + second.clientY) / 2
+    };
+  }
+
+  function getTouchWheelDelta(event, primaryId, scroll) {
+    const pair = findScrollPair(event, primaryId);
+    if (!pair || pair.secondId !== scroll.secondId) return null;
+    // Moving the fingers up scrolls the document down, just like a trackpad.
+    const deltaX = Math.trunc((scroll.x - pair.x) / TOUCH_WHEEL_STEP_PX);
+    const deltaY = Math.trunc((scroll.y - pair.y) / TOUCH_WHEEL_STEP_PX);
+    scroll.x -= deltaX * TOUCH_WHEEL_STEP_PX;
+    scroll.y -= deltaY * TOUCH_WHEEL_STEP_PX;
+    return {
+      clientX: pair.x, clientY: pair.y,
+      wheelX: Math.max(-8, Math.min(8, deltaX)),
+      wheelY: Math.max(-8, Math.min(8, deltaY))
+    };
+  }
+
   function createSyntheticPointerEvent(sourceEvent, touch, buttons, button) {
     const source = sourceEvent || null;
     return {
@@ -596,6 +624,7 @@
       this.controlKeyMask = 0;
       this.windowPositionMode = WINDOW_Z_NORMAL;
       this.activeTouchId = null;
+      this.touchScroll = null;
       this.touchSwipeStartX = 0;
       this.touchSwipeStartY = 0;
       this.touchSwipeLastX = 0;
@@ -615,6 +644,7 @@
       this.touchDeferredCapture = false;
       this.boundDocMouseMove = (event) => this.handleDocumentMouseMove(event);
       this.boundDocMouseUp = (event) => this.handleDocumentMouseUp(event);
+      this.boundDocTouchStart = (event) => this.beginTouchScroll(event);
       this.boundDocTouchMove = (event) => this.handleDocumentTouchMove(event);
       this.boundDocTouchEnd = (event) => this.handleDocumentTouchEnd(event);
       this.boundDocTouchCancel = (event) => this.handleDocumentTouchCancel(event);
@@ -1389,6 +1419,7 @@
       }
       document.addEventListener("mousemove", this.boundDocMouseMove);
       document.addEventListener("mouseup", this.boundDocMouseUp);
+      document.addEventListener("touchstart", this.boundDocTouchStart, { passive: false });
       document.addEventListener("touchmove", this.boundDocTouchMove, { passive: false });
       document.addEventListener("touchend", this.boundDocTouchEnd, { passive: false });
       document.addEventListener("touchcancel", this.boundDocTouchCancel, { passive: false });
@@ -1435,7 +1466,8 @@
         this.forwardMouseEvent(releaseEvent, 0, 0x02, false, 0, 0, this.getPointerInfo(releaseEvent).inside);
         this.touchSecondaryMouseActive = false;
       }
-      if (this.captureMode === "app" && this.captureButtonMask && !this.touchSwipeMouseSuppressed) {
+      if (this.captureMode === "app" && this.captureButtonMask && !this.touchSwipeMouseSuppressed &&
+          (this.activeTouchId === null || this.touchPrimaryMouseActive)) {
         this.manager.forwardGlobalMouseEvent(
           this.emulator.mouseScreenX | 0,
           this.emulator.mouseScreenY | 0,
@@ -1455,6 +1487,7 @@
     }
 
     resetTouchSwipeTracking() {
+      this.touchScroll = null;
       if (this.touchLongPressTimer) {
         clearTimeout(this.touchLongPressTimer);
         this.touchLongPressTimer = 0;
@@ -1501,6 +1534,7 @@
       this.touchPrimaryStartClientY = touch.clientY | 0;
       this.touchDeferredCapture = false;
       this.touchSwipeEligible =
+        this.manager.touchArrowMode &&
         !this.rolledUp &&
         !this.stopped &&
         !this.hitTestResize(pointer.x, pointer.y) &&
@@ -1808,8 +1842,27 @@
       return true;
     }
 
+    beginTouchScroll(event) {
+      if (!this.touchDeferredCapture || this.activeTouchId === null ||
+          this.touchLongPressTriggered || this.touchScroll) return false;
+      const pair = findScrollPair(event, this.activeTouchId);
+      if (!pair) return false;
+      // Switching to scroll must cancel a pending tap/hold, and release a
+      // drag already in progress exactly once.
+      this.releaseTouchSwipeMouse(event, {clientX: pair.x, clientY: pair.y});
+      this.releaseVirtualKey(this.touchSwipeHeldKey);
+      this.touchSwipeHeldKey = "";
+      this.touchScroll = pair;
+      event.preventDefault();
+      return true;
+    }
+
     handleTouchStart(event) {
       if (this.removed || this.activeTouchId !== null) {
+        event.preventDefault();
+        return;
+      }
+      if (event.touches.length > 2 || event.touches.length > event.changedTouches.length) {
         event.preventDefault();
         return;
       }
@@ -2054,6 +2107,14 @@
       if (this.activeTouchId === null) {
         return;
       }
+      if (this.touchScroll || this.beginTouchScroll(event)) {
+        const wheel = getTouchWheelDelta(event, this.activeTouchId, this.touchScroll);
+        if (wheel && (wheel.wheelX || wheel.wheelY)) {
+          this.forwardMouseEvent(createSyntheticPointerEvent(event, wheel, 0), 0, 0, false, wheel.wheelX, wheel.wheelY);
+        }
+        event.preventDefault();
+        return;
+      }
       const touch = getRelevantTouch(event, this.activeTouchId);
       if (!touch) {
         return;
@@ -2103,7 +2164,13 @@
       if (this.activeTouchId === null) {
         return;
       }
-      const touch = getRelevantTouch(event, this.activeTouchId);
+      if (this.touchScroll) {
+        if (!findTouchInList(event.touches, this.activeTouchId) ||
+            !findTouchInList(event.touches, this.touchScroll.secondId)) this.endCapture();
+        event.preventDefault();
+        return;
+      }
+      const touch = findTouchInList(event.changedTouches, this.activeTouchId);
       if (!touch) {
         return;
       }
@@ -2502,7 +2569,9 @@
       this.boundDesktopMouseUp = (event) => this.handleDesktopMouseUp(event);
       this.boundDesktopMouseLeave = (event) => this.handleDesktopMouseLeave(event);
       this.boundDesktopWheel = (event) => this.handleDesktopWheel(event);
+      this.touchArrowMode = new URLSearchParams(window.location.search).get("touch") === "arrows";
       this.desktopTouchId = null;
+      this.desktopTouchScroll = null;
       this.desktopTouchClientX = 0;
       this.desktopTouchClientY = 0;
       this.desktopSwipeStartX = 0;
@@ -2521,6 +2590,7 @@
       this.desktopLongPressTriggered = false;
       this.desktopTouchStartClientX = 0;
       this.desktopTouchStartClientY = 0;
+      this.boundDesktopTouchStart = (event) => this.beginDesktopTouchScroll(event);
       this.boundDesktopTouchMove = (event) => this.handleDocumentDesktopTouchMove(event);
       this.boundDesktopTouchEnd = (event) => this.handleDocumentDesktopTouchEnd(event);
       this.boundDesktopTouchCancel = (event) => this.handleDocumentDesktopTouchCancel(event);
@@ -3913,6 +3983,7 @@
     }
 
     resetDesktopSwipeTracking() {
+      this.desktopTouchScroll = null;
       if (this.desktopLongPressTimer) {
         clearTimeout(this.desktopLongPressTimer);
         this.desktopLongPressTimer = 0;
@@ -3952,7 +4023,7 @@
       this.desktopLongPressTriggered = false;
       this.desktopTouchStartClientX = touch.clientX | 0;
       this.desktopTouchStartClientY = touch.clientY | 0;
-      this.desktopSwipeEligible = true;
+      this.desktopSwipeEligible = this.touchArrowMode;
     }
 
     reanchorDesktopSwipe(touch) {
@@ -4239,6 +4310,7 @@
       this.desktopTouchId = touch.identifier | 0;
       this.beginDesktopSwipeTracking(touch);
       this.recordDesktopTouch(touch);
+      document.addEventListener("touchstart", this.boundDesktopTouchStart, { passive: false });
       document.addEventListener("touchmove", this.boundDesktopTouchMove, { passive: false });
       document.addEventListener("touchend", this.boundDesktopTouchEnd, { passive: false });
       document.addEventListener("touchcancel", this.boundDesktopTouchCancel, { passive: false });
@@ -4294,8 +4366,23 @@
       this.endDesktopTouchCapture();
     }
 
+    beginDesktopTouchScroll(event) {
+      if (this.desktopTouchId === null || this.desktopLongPressTriggered || this.desktopTouchScroll) return false;
+      const pair = findScrollPair(event, this.desktopTouchId);
+      if (!pair) return false;
+      this.releaseDesktopSwipeMouse(event, {clientX: pair.x, clientY: pair.y});
+      this.releaseHeldDesktopSwipeKey();
+      this.desktopTouchScroll = pair;
+      event.preventDefault();
+      return true;
+    }
+
     handleDesktopTouchStart(event) {
       if (this.desktopTouchId !== null) {
+        event.preventDefault();
+        return;
+      }
+      if (event.touches.length > 2 || event.touches.length > event.changedTouches.length) {
         event.preventDefault();
         return;
       }
@@ -4310,6 +4397,14 @@
 
     handleDocumentDesktopTouchMove(event) {
       if (this.desktopTouchId === null) {
+        return;
+      }
+      if (this.desktopTouchScroll || this.beginDesktopTouchScroll(event)) {
+        const wheel = getTouchWheelDelta(event, this.desktopTouchId, this.desktopTouchScroll);
+        if (wheel && (wheel.wheelX || wheel.wheelY)) {
+          this.forwardDesktopMouseEvent(createSyntheticPointerEvent(event, wheel, 0), 0, 0, false, wheel.wheelX, wheel.wheelY);
+        }
+        event.preventDefault();
         return;
       }
       const touch = getRelevantTouch(event, this.desktopTouchId);
@@ -4342,7 +4437,13 @@
       if (this.desktopTouchId === null) {
         return;
       }
-      const touch = getRelevantTouch(event, this.desktopTouchId);
+      if (this.desktopTouchScroll) {
+        if (!findTouchInList(event.touches, this.desktopTouchId) ||
+            !findTouchInList(event.touches, this.desktopTouchScroll.secondId)) this.endDesktopTouchCapture();
+        event.preventDefault();
+        return;
+      }
+      const touch = findTouchInList(event.changedTouches, this.desktopTouchId);
       if (!touch) {
         return;
       }

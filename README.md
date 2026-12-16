@@ -220,3 +220,12 @@ To test the generated launcher with Playwright/Chromium, run
 Chromium executable if Playwright's browser is unavailable. Optionally point
 `KOS_BASELINE_DIR` at an unmodified static checkout to compare cold taskbar and
 first-click times under a fixed network throttle.
+
+### Touch controls
+
+On the browser desktop and in application windows, tap for a left click, hold
+still for about half a second for a right click, and drag with one finger as
+you would with the left mouse button held down. Move two fingers together to
+scroll horizontally or vertically in applications that accept the mouse wheel.
+Add `?touch=arrows` to the emulator page URL to use the keyboard-arrow swipe
+mode in games instead of one-finger dragging.
