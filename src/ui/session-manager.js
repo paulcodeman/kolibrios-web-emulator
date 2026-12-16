@@ -2454,6 +2454,7 @@
       this.speakerAudioOutput = null;
       this.pcmAudioOutput = null;
       this.speakerPlayback = null;
+      this.speakerAudioPlaybacks = new Set();
       this.speakerPlaybackSerial = 0;
       this.speakerPlayCount = 0;
       this.lastSpeakerPlayback = null;
@@ -2952,8 +2953,12 @@
       return !!this.speakerDisabled;
     }
 
+    getSpeakerClockMs() {
+      return performance.now();
+    }
+
     getSpeakerPlaybackInfo() {
-      const playback = this.speakerPlayback || null;
+      const playback = this.expireSpeakerPlayback();
       const current = playback
         ? {
             ownerPid: playback.ownerPid >>> 0,
@@ -3099,55 +3104,55 @@
       }
     }
 
-    finalizeSpeakerPlayback(playback) {
-      if (!playback || this.speakerPlayback !== playback) {
-        return false;
-      }
+    expireSpeakerPlayback(now = this.getSpeakerClockMs()) {
+      const playback = this.speakerPlayback;
+      if (!playback || now < playback.endsAtMs) return playback;
       this.speakerPlayback = null;
-      if (playback.timeoutId) {
-        clearTimeout(playback.timeoutId);
-        playback.timeoutId = 0;
-      }
-      if (playback.gainNode && typeof playback.gainNode.disconnect === "function") {
+      clearTimeout(playback.timeoutId);
+      playback.timeoutId = 0;
+      // Do not disconnect the audio tail, which is on a different clock.
+      return null;
+    }
+
+    disposeSpeakerAudio(playback, stop) {
+      if (!this.speakerAudioPlaybacks.delete(playback)) return;
+      const { oscillator, gainNode } = playback;
+      oscillator.onended = null;
+      if (stop) {
         try {
-          playback.gainNode.disconnect();
+          oscillator.stop();
         } catch (err) {
-          // ignore disconnect races from ended/stopped nodes
+          // A stopped node can end while its browser callback is pending.
         }
       }
-      if (playback.oscillator) {
-        playback.oscillator.onended = null;
-      }
-      return true;
+      oscillator.disconnect();
+      gainNode.disconnect();
     }
 
     stopSpeakerPlayback(ownerPid) {
-      const playback = this.speakerPlayback || null;
-      if (!playback) {
-        return false;
-      }
-      if (ownerPid !== undefined && ownerPid !== null && (playback.ownerPid >>> 0) !== (ownerPid >>> 0)) {
-        return false;
-      }
-      if (playback.timeoutId) {
+      const matches = (playback) => ownerPid == null || playback.ownerPid === (ownerPid >>> 0);
+      let stopped = false;
+      const playback = this.speakerPlayback;
+      if (playback && matches(playback)) {
+        this.speakerPlayback = null;
         clearTimeout(playback.timeoutId);
         playback.timeoutId = 0;
+        stopped = true;
       }
-      if (playback.oscillator && typeof playback.oscillator.stop === "function") {
-        try {
-          playback.oscillator.stop();
-        } catch (err) {
-          // ignore repeated stop on completed nodes
-        }
+      for (const pending of this.speakerAudioPlaybacks) {
+        if (!matches(pending)) continue;
+        this.disposeSpeakerAudio(pending, true);
+        stopped = true;
       }
-      return this.finalizeSpeakerPlayback(playback);
+      return stopped;
     }
 
     playSpeakerSequence(request) {
       if (this.speakerDisabled) {
         return 55;
       }
-      if (this.speakerPlayback) {
+      const now = this.getSpeakerClockMs();
+      if (this.expireSpeakerPlayback(now)) {
         return 55;
       }
       const payload = request || {};
@@ -3170,6 +3175,8 @@
         processPath,
         totalDurationMs,
         startedAtMs: Date.now() >>> 0,
+        endsAtMs: now + totalDurationMs,
+        audioEndTime: 0,
         serial,
         oscillator: null,
         gainNode: null,
@@ -3192,8 +3199,9 @@
       }
 
       this.speakerPlayback = playback;
-      const audio = this.ensureSpeakerAudioOutput();
-      if (audio && audio.context && audio.output) {
+      const audio = toneCount > 0 ? this.ensureSpeakerAudioOutput() : null;
+      if (audio && audio.context && audio.output &&
+          (audio.context.state === "running" || this.speakerAudioPlaybacks.size === 0)) {
         try {
           const context = audio.context;
           const gainNode = context.createGain();
@@ -3201,7 +3209,12 @@
           oscillator.type = "square";
           oscillator.connect(gainNode);
           gainNode.connect(audio.output);
-          const startTime = Math.max(context.currentTime, 0) + SPEAKER_AUDIO_LATENCY;
+          let startTime = Math.max(context.currentTime, 0) + SPEAKER_AUDIO_LATENCY;
+          // Accepted consecutive notes may be scheduled before the previous
+          // ended callback runs. They still share one monophonic output.
+          for (const pending of this.speakerAudioPlaybacks) {
+            startTime = Math.max(startTime, pending.audioEndTime);
+          }
           let cursor = startTime;
           gainNode.gain.setValueAtTime(0, startTime);
           let hasTone = false;
@@ -3232,12 +3245,12 @@
           }
           if (hasTone) {
             oscillator.start(startTime);
-            oscillator.stop(cursor + SPEAKER_SEGMENT_RELEASE_SEC);
-            oscillator.onended = () => {
-              this.finalizeSpeakerPlayback(playback);
-            };
+            oscillator.stop(cursor);
+            playback.audioEndTime = cursor;
             playback.oscillator = oscillator;
             playback.gainNode = gainNode;
+            this.speakerAudioPlaybacks.add(playback);
+            oscillator.onended = () => this.disposeSpeakerAudio(playback, false);
           } else if (typeof gainNode.disconnect === "function") {
             gainNode.disconnect();
           }
@@ -3247,9 +3260,14 @@
           }
         }
       }
-      playback.timeoutId = setTimeout(() => {
-        this.finalizeSpeakerPlayback(playback);
-      }, Math.max(0, totalDurationMs + 32) | 0);
+      const release = () => {
+        if (this.speakerPlayback !== playback) return;
+        const now = this.getSpeakerClockMs();
+        if (this.expireSpeakerPlayback(now)) {
+          playback.timeoutId = setTimeout(release, Math.ceil(playback.endsAtMs - now));
+        }
+      };
+      playback.timeoutId = setTimeout(release, Math.ceil(Math.max(0, playback.endsAtMs - this.getSpeakerClockMs())));
       return 0;
     }
 
