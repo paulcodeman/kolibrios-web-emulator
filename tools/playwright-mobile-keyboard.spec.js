@@ -58,3 +58,44 @@ test("system keyboard button routes committed text and editing keys to CEdit", a
     return new TextDecoder("ibm866").decode(bytes);
   }, file)).toBe("abЯ\r\nzTAIL\r\n");
 });
+
+test("keyboard opens once when a saved program launches after a user gesture", async ({page}) => {
+  await page.addInitScript(() => {
+    window.keyboardRequests = [];
+    Object.defineProperty(navigator,"virtualKeyboard",{configurable:true,value:{
+      boundingRect:{height:0},
+      show:() => window.keyboardRequests.push("show"),
+      hide:() => window.keyboardRequests.push("hide")
+    }});
+  });
+  const url=pathToFileURL(path.resolve(__dirname, "../launcher.html")).href;
+  const launch = async (reopen) => {
+    if (reopen) await page.goto(url);
+    await page.waitForFunction(() => window.__app?.sessionManager?.processes.some(
+      p => /\/@TASKBAR$/i.test(p.displayPath) && p.displayReady));
+    return page.evaluate(async ()=>(await window.__app.sessionManager.launchPathAsync(
+      "/sys/DEVELOP/CEDIT",{activate:true})).pid);
+  };
+  await launch(true);
+  await page.getByRole("button",{name:"Program settings"}).tap();
+  const settings=page.getByRole("dialog");
+  await settings.getByLabel("Open system keyboard on launch").check();
+  await settings.getByRole("button",{name:"Save"}).tap();
+
+  await page.goto(url);
+  // A real tap gives the page user activation on this new navigation.
+  await page.touchscreen.tap(275,230);
+  const next=await launch(false);
+  await page.waitForFunction(pid=>window.__app.sessionManager.processByPid.get(pid)?.displayReady,next);
+  const field=page.getByRole("textbox",{name:"Type in the active KolibriOS window"});
+  await expect(field).toBeFocused();
+  expect(await page.evaluate(()=>window.keyboardRequests)).toEqual(["show"]);
+  const toggle = page.getByRole("button",{name:"Show system keyboard"});
+  await toggle.tap(); // Height is zero: manually retry the ignored automatic request.
+  expect(await page.evaluate(()=>window.keyboardRequests)).toEqual(["show","show"]);
+  await page.evaluate(()=>{navigator.virtualKeyboard.boundingRect.height=240;});
+  await toggle.tap();
+  await page.evaluate(()=>{window.__app.sessionManager.onProcessVisualStateChanged();});
+  await expect(field).not.toBeFocused();
+  expect(await page.evaluate(()=>window.keyboardRequests)).toEqual(["show","show","hide"]);
+});

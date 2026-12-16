@@ -22,6 +22,29 @@
   const GAME_TOUCH_SWIPE_MIN_DISTANCE = 18;
   const TOUCH_GESTURE_MODES = ["auto", "mouse", "arrows", "both"];
   const TOUCH_GESTURE_STORAGE_KEY = "kolibrios.workspace.touchByProgram";
+  const TOUCH_GESTURE_BINDINGS = [
+    ["ArrowLeft", "Swipe left", "Left arrow"], ["ArrowRight", "Swipe right", "Right arrow"],
+    ["ArrowUp", "Swipe up", "Up arrow"], ["ArrowDown", "Swipe down", "Down arrow"],
+    ["tap", "Tap", "Left click"], ["hold", "Long press", "Right click"]
+  ];
+  const TOUCH_ASCII_KEYS = {
+    Space:" ", Minus:"-", Equal:"=", BracketLeft:"[", BracketRight:"]",
+    Semicolon:";", Quote:"'", Backquote:"`", Backslash:"\\", Comma:",", Period:".", Slash:"/",
+    NumpadEnter:"Enter", NumpadAdd:"+", NumpadSubtract:"-", NumpadMultiply:"*",
+    NumpadDivide:"/", NumpadDecimal:"."
+  };
+
+  function touchKeyLabel(code) {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+    return code.replace(/([a-z])([A-Z])/g, "$1 $2");
+  }
+
+  function virtualKeyText(code) {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+    if (/^(Digit|Numpad)[0-9]$/.test(code)) return code.slice(-1);
+    return TOUCH_ASCII_KEYS[code] ?? code;
+  }
 
   function touchProgramKey(process) {
     return process?.processPath.toLowerCase() || "";
@@ -892,6 +915,8 @@
       this.manager.syncDesktopSize();
       if (this.active && !this.minimized) {
         this.focusShell();
+        this.manager.updateMobileKeyboard?.();
+        this.manager.updateTouchSettings?.();
       }
     }
 
@@ -1540,6 +1565,8 @@
       this.touchPrimaryStartClientY = touch.clientY | 0;
       this.touchDeferredCapture = false;
       this.touchGestureMode = this.manager.getTouchGestureMode(this);
+      this.touchBindings = pointInRect(pointer.x, pointer.y, client)
+        ? this.manager.getTouchProfile(this)?.bindings || null : null;
       this.touchSwipeEligible =
         this.touchGestureMode === "arrows" &&
         !this.rolledUp &&
@@ -1619,6 +1646,13 @@
         ) {
           return;
         }
+        const binding = this.touchBindings?.hold;
+        if (binding) {
+          this.touchLongPressTriggered = true;
+          this.touchSwipeMouseSuppressed = true;
+          if (binding !== "none" && this.pressVirtualKey(binding)) this.touchSwipeHeldKey = binding;
+          return;
+        }
         const touchPoint = {
           clientX: this.touchSwipeLastX | 0,
           clientY: this.touchSwipeLastY | 0
@@ -1683,6 +1717,8 @@
       if (this.captureMode !== "app" || this.touchLongPressTriggered || this.touchSwipeMouseSuppressed) {
         return false;
       }
+      const binding = this.touchBindings?.tap;
+      if (binding) return binding === "none" || this.tapVirtualKey(binding);
       const mask = this.captureButtonMask || 0x01;
       const moveEvent = createSyntheticPointerEvent(
         event,
@@ -1721,7 +1757,7 @@
         return null;
       }
       const translated = keyboard.translateDomKeyboardEvent
-        ? keyboard.translateDomKeyboardEvent({ code: key, key })
+        ? keyboard.translateDomKeyboardEvent({ code: key, key: virtualKeyText(key) })
         : null;
       if (!translated) {
         return null;
@@ -1748,6 +1784,7 @@
       this.focusShell();
       this.emulator.queueBrowserKeyEvent({
         ...payload,
+        controlKeys: payload.controlKeys | (keyboard.CONTROL_KEY_MASKS?.[code] || 0),
         released: false
       });
       return true;
@@ -1760,6 +1797,7 @@
       }
       this.emulator.queueBrowserKeyEvent({
         ...payload,
+        controlKeys: payload.controlKeys & ~(keyboard.CONTROL_KEY_MASKS?.[code] || 0),
         released: true
       });
       return true;
@@ -1798,7 +1836,9 @@
 
     tryActivateHeldTouchSwipe(event, touch) {
       const held = this.touchSwipeHeldKey || "";
-      const direction = this.resolveTouchSwipeDirection(!!held);
+      const gesture = this.resolveTouchSwipeDirection(!!held);
+      const direction = this.touchBindings?.[gesture] || gesture;
+      if (direction === "none") return true;
       if (!direction) {
         return !!held;
       }
@@ -1865,10 +1905,9 @@
       // must not steer the game. Hold one arrow until either finger lifts.
       const minTravel = GAME_TOUCH_SWIPE_MIN_DISTANCE / 2;
       if (sign * a < minTravel || sign * b < minTravel) return;
-      if (this.pressVirtualKey(direction)) {
-        this.touchSwipeHeldKey = direction;
-        start.arrowSent = true;
-      }
+      const key = this.touchBindings?.[direction] || direction;
+      start.arrowSent = true;
+      if (key !== "none" && this.pressVirtualKey(key)) this.touchSwipeHeldKey = key;
     }
 
     handleTouchStart(event) {
@@ -2206,9 +2245,10 @@
             return;
           }
         }
-        const direction = this.resolveTouchSwipeDirection();
+        const gesture = this.resolveTouchSwipeDirection();
+        const direction = this.touchBindings?.[gesture] || gesture;
         this.handleDocumentMouseUp(createSyntheticPointerEvent(event, touch, 0, 0));
-        if (direction) {
+        if (direction && direction !== "none") {
           this.tapVirtualKey(direction);
         }
         event.preventDefault();
@@ -2233,7 +2273,8 @@
           return;
         }
       }
-      const direction = this.resolveTouchSwipeDirection();
+      const gesture = this.resolveTouchSwipeDirection();
+      const direction = this.touchBindings?.[gesture] || gesture;
       if (this.touchPrimaryMouseActive) {
         this.handleDocumentMouseUp(createSyntheticPointerEvent(event, touch, 0, 0));
       } else if (!direction && !this.touchSwipeMouseSuppressed &&
@@ -2243,7 +2284,7 @@
       } else {
         this.endCapture();
       }
-      if (direction) {
+      if (direction && direction !== "none") {
         this.tapVirtualKey(direction);
       }
       event.preventDefault();
@@ -2594,14 +2635,24 @@
       const touchMode = new URLSearchParams(window.location.search).get("touch");
       this.touchArrowMode = touchMode === "arrows";
       this.touchPointerMode = touchMode === "mouse";
-      this.touchGestureModes = new Map();
+      this.touchGestureProfiles = new Map();
       try {
         const saved = JSON.parse(localStorage.getItem(TOUCH_GESTURE_STORAGE_KEY) || "[]");
         if (Array.isArray(saved)) for (const pair of saved) {
-          if (Array.isArray(pair) && typeof pair[0] === "string" &&
-              TOUCH_GESTURE_MODES.includes(pair[1]) && pair[1] !== "auto") {
-            this.touchGestureModes.set(pair[0], pair[1]);
+          if (!Array.isArray(pair) || typeof pair[0] !== "string") continue;
+          const previous = pair[1];
+          // The previous version stored just a mode string.
+          const value = typeof previous === "string" ? {mode:previous} : previous;
+          if (!value || !TOUCH_GESTURE_MODES.includes(value.mode)) continue;
+          const bindings = {};
+          for (const [gesture] of TOUCH_GESTURE_BINDINGS) {
+            const code = value.bindings?.[gesture];
+            if (code === "none" || Object.hasOwn(keyboard.KEYBOARD_SCANCODES || {}, code)) {
+              bindings[gesture] = code;
+            }
           }
+          this.touchGestureProfiles.set(pair[0], {mode:value.mode, bindings,
+            autoKeyboard:value.autoKeyboard === true});
         }
       } catch {
         // A storage-restricted browser still allows session-only preferences.
@@ -2645,7 +2696,7 @@
       this.renderDesktopBackground();
       this.presentDesktopSurface();
       this.installMobileKeyboard();
-      this.installTouchGestureSelector();
+      this.installTouchSettings();
     }
 
     resetSystemState(options) {
@@ -5414,52 +5465,161 @@
       return resized;
     }
 
+    getTouchProfile(process) {
+      return this.touchGestureProfiles.get(touchProgramKey(process)) || null;
+    }
+
     getTouchGestureMode(process) {
       if (this.touchArrowMode) return "arrows";
       if (this.touchPointerMode) return "mouse";
-      const path = touchProgramKey(process);
-      return this.touchGestureModes.get(path) ||
-        (path === "/sys/games/tetris" ? "arrows" : "mouse");
+      const chosen = this.getTouchProfile(process)?.mode;
+      return chosen && chosen !== "auto" ? chosen :
+        (touchProgramKey(process) === "/sys/games/tetris" ? "arrows" : "mouse");
     }
 
-    installTouchGestureSelector() {
+    installTouchSettings() {
       const brand = document.querySelector(".navbar .navbar-brand");
       if (!brand || !navigator.maxTouchPoints) return;
       brand.parentElement.classList.add("workspace-touch-navbar");
-      const select = document.createElement("select");
-      select.className = "workspace-touch-mode";
-      select.setAttribute("aria-label", "Touch controls for active program");
-      for (const [mode, label] of [
-        ["auto", "Auto"], ["mouse", "Mouse"], ["arrows", "Arrows"], ["both", "Both"]
-      ]) {
-        select.add(new Option(label, mode));
-      }
-      this.updateTouchGestureSelector = () => {
-        const current = this.getActiveProcess();
-        const key = touchProgramKey(current);
-        const forced = this.touchArrowMode || this.touchPointerMode;
-        select.disabled = forced || !key || !current.displayReady ||
-          current.stopped || current.minimized || current.rolledUp;
-        select.value = forced ? this.getTouchGestureMode(current) :
-          this.touchGestureModes.get(key) || "auto";
-        select.title = key ? "Touch gestures: " + basenameKosPath(key) : "Touch gestures";
+      const gear = document.createElement("button");
+      gear.type = "button";
+      gear.className = "workspace-mobile-keyboard workspace-controls-gear";
+      gear.textContent = "⚙";
+      gear.setAttribute("aria-label", "Program settings");
+      gear.title = "Program settings";
+      const dialog = document.createElement("dialog");
+      dialog.className = "workspace-control-settings";
+      dialog.setAttribute("aria-labelledby", "workspace-touch-settings-title");
+      const form = document.createElement("form");
+      dialog.appendChild(form);
+      const title = document.createElement("h2");
+      title.id = "workspace-touch-settings-title";
+      form.appendChild(title);
+      const tablist = document.createElement("div");
+      tablist.setAttribute("role", "tablist");
+      tablist.setAttribute("aria-label", "Settings");
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.id = "workspace-touch-controls-tab";
+      tab.textContent = "Controls";
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", "true");
+      tab.setAttribute("aria-controls", "workspace-touch-controls-panel");
+      tablist.appendChild(tab);
+      form.appendChild(tablist);
+      const panel = document.createElement("section");
+      panel.id = "workspace-touch-controls-panel";
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", tab.id);
+      panel.className = "workspace-controls-fields";
+      form.appendChild(panel);
+      const addField = (label, input) => {
+        input.setAttribute("aria-label", label);
+        const row = document.createElement("label");
+        const caption = document.createElement("span");
+        caption.textContent = label;
+        row.append(caption, input);
+        panel.appendChild(row);
       };
-      select.addEventListener("change", () => {
-        const current = this.getActiveProcess();
-        const key = touchProgramKey(current);
-        if (!key || select.disabled || !TOUCH_GESTURE_MODES.includes(select.value)) return;
-        if (select.value === "auto") this.touchGestureModes.delete(key);
-        else this.touchGestureModes.set(key, select.value);
+      const mode = document.createElement("select");
+      for (const [value, label] of [
+        ["auto", "Auto"], ["mouse", "Mouse"], ["arrows", "One-finger keys"], ["both", "Mouse + two-finger keys"]
+      ]) mode.add(new Option(label, value));
+      addField("Swipe mode", mode);
+      const details = document.createElement("p");
+      details.className = "workspace-controls-help";
+      panel.appendChild(details);
+      const actions = new Map();
+      for (const [gesture, label, defaultAction] of TOUCH_GESTURE_BINDINGS) {
+        const select = document.createElement("select");
+        select.add(new Option(defaultAction, "default"));
+        select.add(new Option("Do nothing", "none"));
+        for (const code of Object.keys(keyboard.KEYBOARD_SCANCODES || {})) {
+          select.add(new Option(touchKeyLabel(code), code));
+        }
+        actions.set(gesture, select);
+        addField(label, select);
+      }
+      const autoKeyboard = document.createElement("input");
+      autoKeyboard.type = "checkbox";
+      addField("Open system keyboard on launch", autoKeyboard);
+      const footer = document.createElement("footer");
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "Cancel";
+      cancel.addEventListener("click", () => dialog.close());
+      const save = document.createElement("button");
+      save.type = "submit";
+      save.textContent = "Save";
+      footer.append(cancel, save);
+      form.appendChild(footer);
+
+      const activeTarget = () => {
+        const p = this.getActiveProcess();
+        return p?.displayReady && !p.stopped && !p.minimized && !p.rolledUp ? p : null;
+      };
+      let editing = null;
+      const syncModeHint = () => {
+        const effective = mode.value === "auto"
+          ? (touchProgramKey(editing) === "/sys/games/tetris" ? "arrows" : "mouse") : mode.value;
+        details.textContent = effective === "mouse" ? "Swipes drag or scroll in Mouse mode. Tap and hold bindings still apply." :
+          effective === "both" ? "One finger drags. Swipe with two fingers to send a key." :
+          "Swipe with one finger to send a key.";
+        for (const [name, select] of actions) {
+          select.disabled = name.startsWith("Arrow") && effective === "mouse";
+        }
+      };
+      mode.addEventListener("change", syncModeHint);
+      gear.addEventListener("click", () => {
+        editing = activeTarget();
+        if (!editing) return;
+        const key = touchProgramKey(editing);
+        const profile = this.getTouchProfile(editing);
+        title.textContent = "Settings: " + basenameKosPath(key);
+        const forced = this.touchArrowMode || this.touchPointerMode;
+        mode.disabled = forced;
+        mode.value = forced ? this.getTouchGestureMode(editing) : profile?.mode || "auto";
+        for (const [gesture, select] of actions) select.value = profile?.bindings?.[gesture] || "default";
+        autoKeyboard.checked = profile?.autoKeyboard === true;
+        syncModeHint();
+        dialog.showModal();
+      });
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (!editing || editing !== activeTarget()) { dialog.close(); return; }
+        const key = touchProgramKey(editing);
+        const bindings = {};
+        for (const [gesture, select] of actions) {
+          if (select.value !== "default") bindings[gesture] = select.value;
+        }
+        const profile = {
+          mode: mode.disabled ? this.getTouchProfile(editing)?.mode || "auto" : mode.value,
+          bindings,
+          autoKeyboard: autoKeyboard.checked
+        };
+        if (profile.mode === "auto" && !profile.autoKeyboard && !Object.keys(bindings).length) {
+          this.touchGestureProfiles.delete(key);
+        } else {
+          this.touchGestureProfiles.set(key, profile);
+        }
         try {
-          localStorage.setItem(TOUCH_GESTURE_STORAGE_KEY, JSON.stringify([...this.touchGestureModes]));
+          localStorage.setItem(TOUCH_GESTURE_STORAGE_KEY, JSON.stringify([...this.touchGestureProfiles]));
         } catch {
           // Keep the new setting for this running session.
         }
+        dialog.close();
+        this.updateMobileKeyboard?.();
       });
-      const keyboardButton = brand.nextElementSibling;
-      if (keyboardButton?.classList.contains("workspace-mobile-keyboard")) keyboardButton.after(select);
-      else brand.after(select);
-      this.updateTouchGestureSelector();
+      dialog.addEventListener("close", () => { editing = null; });
+      this.updateTouchSettings = () => {
+        const current = activeTarget();
+        gear.disabled = !current;
+        gear.title = current ? "Settings: " + basenameKosPath(touchProgramKey(current)) : "Program settings";
+        if (dialog.open && editing !== current) dialog.close();
+      };
+      brand.after(gear);
+      brand.parentElement.appendChild(dialog);
+      this.updateTouchSettings();
     }
 
     installMobileKeyboard() {
@@ -5478,12 +5638,18 @@
       input.className = "workspace-mobile-keyboard-input";
       input.setAttribute("aria-label", "Type in the active KolibriOS window");
       input.setAttribute("inputmode", "text");
+      // Chromium can explicitly show an IME after a genuine launch tap even
+      // when the guest only becomes ready after the tap handler returns.
+      const nativeKeyboard = navigator.virtualKeyboard;
+      if (nativeKeyboard?.show) input.setAttribute("virtualkeyboardpolicy", "manual");
       input.setAttribute("autocomplete", "off");
       input.setAttribute("autocapitalize", "off");
       input.spellcheck = false;
       input.tabIndex = -1;
       const anchor = "\u200b";
       let target = null;
+      let openedAutomatically = false;
+      const seen = new WeakSet();
       let composing = false;
       let pending = null;
       const reset = () => {
@@ -5568,24 +5734,43 @@
         // Keep the textarea focused until the click decides whether to hide it.
         if (document.activeElement === input) event.preventDefault();
       });
+      const openKeyboard = (process, automatic = false) => {
+        target = process;
+        openedAutomatically = automatic;
+        reset();
+        input.focus({preventScroll:true});
+        if (document.activeElement !== input) {
+          target = null;
+          return;
+        }
+        nativeKeyboard?.show?.();
+        button.setAttribute("aria-pressed", "true");
+      };
       button.addEventListener("click", () => {
-        if (document.activeElement === input) {
+        // If Android ignored the automatic show request, the next tap should
+        // retry it rather than spending that user gesture on hiding nothing.
+        const autoWasBlocked = openedAutomatically && nativeKeyboard?.boundingRect?.height === 0;
+        if (document.activeElement === input && !autoWasBlocked) {
           const previous = target;
+          nativeKeyboard?.hide?.();
           input.blur();
           previous?.focusShell();
           return;
         }
-        target = activeTarget();
-        if (!target) return;
-        reset();
-        // Directly inside the tap: Android and iOS require a user gesture.
-        input.focus({preventScroll:true});
-        button.setAttribute("aria-pressed", String(document.activeElement === input));
+        const active = activeTarget();
+        if (active) openKeyboard(active);
       });
       this.updateMobileKeyboard = () => {
         const active = activeTarget();
         button.disabled = !active;
         if (target && active !== target) input.blur();
+        if (!active || seen.has(active)) return;
+        seen.add(active);
+        // Startup without a real interaction must not hijack input. On
+        // unsupported or restrictive browsers the toolbar button is fallback.
+        if (this.getTouchProfile(active)?.autoKeyboard && navigator.userActivation?.hasBeenActive) {
+          openKeyboard(active, true);
+        }
       };
       brand.after(button, input);
       reset();
@@ -5594,7 +5779,7 @@
     onProcessVisualStateChanged() {
       this.syncDesktopSize();
       this.updateMobileKeyboard?.();
-      this.updateTouchGestureSelector?.();
+      this.updateTouchSettings?.();
       if (typeof this.app.updateSessionState === "function") {
         this.app.updateSessionState();
       }

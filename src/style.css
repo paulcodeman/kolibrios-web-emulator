@@ -1092,17 +1092,73 @@ body.launcher-page .launcher-workspace::before {
   padding-inline: 8px;
 }
 
-.workspace-touch-mode {
-  flex: 0 0 auto;
-  min-height: 44px;
-  max-width: 76px;
+.workspace-control-settings {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 24px));
+  max-height: 85dvh;
+  overflow: auto;
+  padding: 14px;
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.workspace-control-settings::backdrop {
+  background: #0008;
+}
+
+.workspace-control-settings h2 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.workspace-control-settings button,
+.workspace-control-settings select {
+  min-height: 42px;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding-inline: 4px;
+  padding: 4px 8px;
+  color: var(--ink);
+  background: var(--bg);
   font: inherit;
-  font-size: 13px;
+}
+
+.workspace-controls-fields {
+  display: grid;
+  gap: 5px;
+  padding-block: 10px;
+}
+
+.workspace-controls-fields label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(115px, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-controls-fields select {
+  min-width: 0;
+  width: 100%;
+}
+
+.workspace-controls-fields input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  justify-self: end;
+}
+
+.workspace-controls-help {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 2px 0 4px;
+}
+
+.workspace-control-settings footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .workspace-mobile-keyboard {

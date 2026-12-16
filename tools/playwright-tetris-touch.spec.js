@@ -5,6 +5,17 @@ const { test, expect } = require("playwright/test");
 test.use({viewport:{width:430,height:800}, isMobile:true, hasTouch:true});
 const launcher = pathToFileURL(path.resolve(__dirname, "../launcher.html")).href;
 
+async function openControls(page) {
+  await page.getByRole("button",{name:"Program settings"}).tap();
+  return page.getByRole("dialog");
+}
+async function setSwipeMode(page, value) {
+  const panel = await openControls(page);
+  await panel.getByLabel("Swipe mode").selectOption(value);
+  await panel.getByRole("button",{name:"Save"}).tap();
+  await expect(panel).toBeHidden();
+}
+
 async function startTetris(page, context, query = "") {
   await page.goto(launcher + query);
   await page.waitForFunction(() => window.__app?.sessionManager?.processes.some(
@@ -50,9 +61,7 @@ async function startTetris(page, context, query = "") {
 
 test("Tetris two-finger swipes steer without mouse presses and one finger drags", async ({page,context}) => {
   const {win,swipe,input} = await startTetris(page,context);
-  const gestures = page.getByRole("combobox",{name:"Touch controls for active program"});
-  await expect(gestures).toHaveValue("auto");
-  await gestures.selectOption("both");
+  await setSwipeMode(page,"both");
   // Sample the middle of each 12px tile in the bundled 1.62 game.
   const cells = () => page.evaluate(() => {
     const {buffer32,width} = window.tetris.emulator.surface;
@@ -105,22 +114,27 @@ test("explicit arrows mode still handles single-finger swipes", async ({page,con
 
 test("gesture preferences follow the active program and survive reload", async ({page,context}) => {
   await startTetris(page,context);
-  const modes=page.getByRole("combobox",{name:"Touch controls for active program"});
-  await modes.selectOption("both");
+  await setSwipeMode(page,"both");
   const editor = await page.evaluate(async () => (await window.__app.sessionManager.launchPathAsync(
     "/sys/DEVELOP/CEDIT",{activate:true})).pid);
   await page.waitForFunction(pid=>window.__app.sessionManager.processByPid.get(pid)?.displayReady,editor);
-  await expect(modes).toHaveValue("auto");
-  await modes.selectOption("mouse");
+  let panel=await openControls(page);
+  await expect(panel.getByLabel("Swipe mode")).toHaveValue("auto");
+  await panel.getByLabel("Swipe mode").selectOption("mouse");
+  await panel.getByRole("button",{name:"Save"}).tap();
   await page.evaluate(()=>{ window.__app.sessionManager.setActiveProcess(window.tetris); });
-  await expect(modes).toHaveValue("both");
+  panel=await openControls(page);
+  await expect(panel.getByLabel("Swipe mode")).toHaveValue("both");
+  await panel.getByRole("button",{name:"Cancel"}).tap();
   await expect(page.getByRole("button",{name:"Show system keyboard"})).toBeEnabled();
 
   const {swipe,input}=await startTetris(page,context);
-  await expect(modes).toHaveValue("both");
+  panel=await openControls(page);
+  await expect(panel.getByLabel("Swipe mode")).toHaveValue("both");
+  await panel.getByRole("button",{name:"Cancel"}).tap();
   await swipe(-60,0);
   expect((await input()).keys).toEqual([[75,false],[75,true]]);
-  await modes.selectOption("auto");
+  await setSwipeMode(page,"auto");
   await swipe(60,0,1);
   expect((await input()).keys).toEqual([[75,false],[75,true],[77,false],[77,true]]);
 });
@@ -130,7 +144,7 @@ test.describe("phone portrait", () => {
 
   test("short two-finger swipes work in Tetris at phone pixel density", async ({page,context}) => {
     const {win:windowOrigin} = await startTetris(page,context);
-    await page.getByRole("combobox",{name:"Touch controls for active program"}).selectOption("both");
+    await setSwipeMode(page,"both");
     const minCol = () => page.evaluate(() => {
       const p = window.__app.sessionManager.getActiveProcess();
       const {buffer32,width} = p.emulator.surface;
@@ -175,7 +189,7 @@ for (const name of ["dino"]) {
       if (r.width < 100 || r.height < 90) return null;
       return {x:r.x+r.width/2-16,y:r.y+Math.min(r.height/2,120)};
     },pid).then(h=>h.jsonValue());
-    await page.getByRole("combobox",{name:"Touch controls for active program"}).selectOption("both");
+    await setSwipeMode(page,"both");
     await page.evaluate(pid=>{
       const e=window.__app.sessionManager.processByPid.get(pid).emulator;
       const orig=e.queueBrowserKeyEvent;
@@ -197,3 +211,28 @@ for (const name of ["dino"]) {
     await expect.poll(()=>page.evaluate(()=>window.keys)).toEqual([[72,false],[72,true]]);
   });
 }
+
+
+test("custom swipe, tap and hold send their assigned keys and survive a reload", async ({page,context}) => {
+  await startTetris(page,context);
+  let panel=await openControls(page);
+  await panel.getByLabel("Swipe mode").selectOption("both");
+  await panel.getByLabel("Swipe right").selectOption("Enter");
+  await panel.getByLabel("Tap",{exact:true}).selectOption("Space");
+  await panel.getByLabel("Long press").selectOption("F2");
+  await panel.getByRole("button",{name:"Save"}).tap();
+  const {win,swipe,input}=await startTetris(page,context);
+  panel=await openControls(page);
+  await expect(panel.getByLabel("Swipe right")).toHaveValue("Enter");
+  await panel.getByLabel("Tap",{exact:true}).selectOption("KeyZ");
+  await panel.getByRole("button",{name:"Cancel"}).tap();
+  await swipe(60,0);
+  const x = Math.round(win.x+100), y = Math.round(win.y+165);
+  await page.touchscreen.tap(x,y);
+  const cdp=await context.newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{id:1,x,y}]});
+  await expect.poll(async ()=>(await input()).keys).toEqual(
+    [[28,false],[28,true],[57,false],[57,true],[60,false]]);
+  await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  expect(await input()).toEqual({keys:[[28,false],[28,true],[57,false],[57,true],[60,false],[60,true]],mouse:[]});
+});
