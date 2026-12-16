@@ -1883,6 +1883,8 @@
         this.pendingButtonResult = 1;
         this.removeQueuedEvent(3);
         this.mouseEventBuffer.length = 0;
+        this.mouseButtonsAtLastEvent = null;
+        this.mousePollingAfterSleep = false;
         this.removeQueuedEvent(6);
         this.activeButtonSerial = 0;
     
@@ -2188,6 +2190,7 @@
           return;
         }
         const delay = ticks * 10;
+        this.mousePollingAfterSleep = this.mouseButtonsAtLastEvent != null;
         this.requestYield(delay, "sleep");
       },
 
@@ -4267,7 +4270,17 @@
             return;
           }
           case 2: {
-            this.writeReg(REG.EAX, this.mouseButtons & 0x1f);
+            let buttons = this.mouseButtons & 0x1f;
+            // Guests can poll for a change after handling a mouse notification
+            // and sleeping. If a click completed during that sleep, a pending
+            // transition can unblock the poll without consuming the event.
+            const previous = this.mouseButtonsAtLastEvent;
+            if (this.mousePollingAfterSleep && buttons === previous && this.isEventEnabledByMask(6)) {
+              const change = this.mouseEventBuffer.find(packet =>
+                (packet.pressMask || packet.releaseMask) && packet.buttons !== previous);
+              if (change) buttons = change.buttons;
+            }
+            this.writeReg(REG.EAX, buttons);
             return;
           }
           case 3: {
@@ -6861,11 +6874,15 @@
           if (typeof this.applyBufferedMouseEvent === "function") {
             this.applyBufferedMouseEvent(nextMouseEvent);
           }
+          this.mouseButtonsAtLastEvent = nextMouseEvent ? nextMouseEvent.buttons : null;
+          this.mousePollingAfterSleep = false;
           if (!this.hasPendingMouseEvent()) {
             this.removeQueuedEvent(6);
           }
           return 6;
         }
+        this.mouseButtonsAtLastEvent = null;
+        this.mousePollingAfterSleep = false;
         if (!this.isPersistentBufferedEvent(eventId)) {
           this.removeQueuedEvent(eventId);
         }

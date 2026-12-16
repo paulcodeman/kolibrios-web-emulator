@@ -3639,6 +3639,8 @@ class Emulator {
     this.mouseScreenX = 0;
     this.mouseScreenY = 0;
     this.mouseButtons = 0;
+    this.mouseButtonsAtLastEvent = null;
+    this.mousePollingAfterSleep = false;
     this.mouseEventFlags = 0;
     this.mouseScrollX = 0;
     this.mouseScrollY = 0;
@@ -3907,6 +3909,8 @@ class Emulator {
     this.mouseScreenX = 0;
     this.mouseScreenY = 0;
     this.mouseButtons = 0;
+    this.mouseButtonsAtLastEvent = null;
+    this.mousePollingAfterSleep = false;
     this.mouseEventFlags = 0;
     this.mouseScrollX = 0;
     this.mouseScrollY = 0;

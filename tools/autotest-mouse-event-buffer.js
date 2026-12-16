@@ -52,6 +52,8 @@ function readMouse(sub) {
 function clearMouseState() {
   emulator.queuedEventBits = 0;
   emulator.mouseButtons = 0;
+  emulator.mouseButtonsAtLastEvent = null;
+  emulator.mousePollingAfterSleep = false;
   emulator.mouseEventFlags = 0;
   emulator.mouseScrollX = 0;
   emulator.mouseScrollY = 0;
@@ -105,6 +107,28 @@ try {
   emulator.setMouseState(40, 10, 0, true, 0, 1, 0, 0, false, 40, 10);
   assertEq(readMouse(3), 0x00010000, "a release replaces the previous held packet");
   assertEq(checkEvent(), 0, "masked mouse packets must not create guest events");
+
+  // Legacy guests may wait for a button change after a hover notification.
+  // A full browser click can arrive during the same delay between polls.
+  clearMouseState();
+  emulator.eventMask = 0x27;
+  emulator.setMouseState(56, 70, 0, true, 0, 0, 0, 0, true, 56, 70);
+  assertEq(checkEvent(), 6, "hover still notifies the guest");
+  assertEq(readMouse(2), 0, "last processed packet is a hover");
+  setReg(REG.EBX, 3);
+  emulator.sysSleep();
+  emulator.setMouseState(56, 70, 2, true, 2, 0, 0, 0, false, 56, 70);
+  emulator.setMouseState(56, 70, 0, true, 0, 2, 0, 0, false, 56, 70);
+  assertEq(readMouse(2), 2, "poll allows the guest to notice a click during sleep");
+  assertEq(readMouse(2), 2, "poll does not consume the pending press");
+  assertEq(checkEvent(), 6, "pending press is still notified");
+  assertEq(readMouse(3), 0x202, "press packet and flags remain intact");
+  setReg(REG.EBX, 3);
+  emulator.sysSleep();
+  assertEq(readMouse(2), 0, "pending release unblocks a sleeping button poll");
+  assertEq(checkEvent(), 6, "release is still notified");
+  assertEq(readMouse(3), 0x20000, "release packet and flags remain intact");
+  assertEq(checkEvent(), 0, "no extra mouse event was synthesized");
 
   console.log("Autotest OK: buffered mouse events preserve press, move, and release ordering.");
   process.exit(0);
