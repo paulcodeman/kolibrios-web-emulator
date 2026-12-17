@@ -143,3 +143,49 @@ for (const close of ["window button", "guest exit"]) {
     expect(await page.evaluate(()=>window.keyboardRequests)).toEqual([["show",true],["hide",true]]);
   });
 }
+
+for (const leave of ["settings", "outside tap", "window blur", "Tab key", "program switch"]) {
+  test(`system keyboard hides while focused on ${leave}`, async ({page}) => {
+    await page.addInitScript(() => {
+      window.keyboardRequests = [];
+      Object.defineProperty(navigator,"virtualKeyboard",{configurable:true,value:{
+        show:() => window.keyboardRequests.push(["show",true]),
+        hide:() => window.keyboardRequests.push(["hide",
+          document.activeElement?.classList.contains("workspace-mobile-keyboard-input")])
+      }});
+    });
+    await page.goto(pathToFileURL(path.resolve(__dirname, "../launcher.html")).href);
+    await page.waitForFunction(() => window.__app?.sessionManager?.processes.some(
+      p => /\/@TASKBAR$/i.test(p.displayPath) && p.displayReady));
+    const pid = await page.evaluate(async ()=>(await window.__app.sessionManager.launchPathAsync(
+      "/sys/DEVELOP/CEDIT",{activate:true})).pid);
+    await page.waitForFunction(pid=>{
+      const p=window.__app.sessionManager.processByPid.get(pid);
+      return p?.displayReady && p.emulator.buttons.length > 20;
+    },pid);
+    await page.getByRole("button",{name:"Show system keyboard"}).tap();
+    const field=page.getByRole("textbox",{name:"Type in the active KolibriOS window"});
+    await expect(field).toBeFocused();
+    if (leave === "settings") {
+      await page.getByRole("button",{name:"Program settings"}).tap();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    } else if (leave === "outside tap") {
+      // The toolbar brand is cancellable here so we can inspect the old page.
+      await page.locator(".navbar-brand").evaluate(el=>el.addEventListener("click",event=>event.preventDefault()));
+      await page.locator(".navbar-brand").tap();
+    } else if (leave === "Tab key") {
+      await page.keyboard.press("Tab");
+    } else if (leave === "program switch") {
+      await page.evaluate(async () => {
+        await window.__app.sessionManager.launchPathAsync("/sys/mousecfg",{activate:true});
+      });
+      expect(await page.evaluate(()=>window.__app.sessionManager.getActiveProcess()?.processPath.toLowerCase()))
+        .toBe("/sys/mousecfg");
+    } else {
+      await page.evaluate(()=>window.dispatchEvent(new Event("blur")));
+    }
+    await expect(field).not.toBeFocused();
+    expect(await page.evaluate(()=>window.keyboardRequests)).toEqual([["show",true],["hide",true]]);
+    expect(await page.evaluate(pid=>window.__app.sessionManager.processByPid.has(pid),pid)).toBe(true);
+  });
+}

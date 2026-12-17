@@ -5717,6 +5717,12 @@
         "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown", "Escape"]);
       input.addEventListener("keydown", (event) => {
         event.stopPropagation();
+        if (event.key === "Tab" && !composing && !event.isComposing) {
+          // Let the browser move focus normally, but hide the manual keyboard
+          // while its input is still focused.
+          nativeKeyboard?.hide?.();
+          return;
+        }
         if (composing || event.isComposing || !specialKeys.has(event.key) ||
             event.ctrlKey || event.metaKey || event.altKey) return;
         event.preventDefault();
@@ -5755,6 +5761,18 @@
         input.blur();
       };
       this.dismissMobileKeyboard = dismissKeyboard;
+      document.addEventListener("pointerdown", (event) => {
+        // The default pointer action can blur the textarea before a button's
+        // click handler (e.g. settings) or the desktop can clear guest focus.
+        // Leave the keyboard toggle to its own handler.
+        if (event.target !== input && !button.contains(event.target) &&
+            !target?.shellEl?.contains(event.target)) dismissKeyboard();
+      }, true);
+      window.addEventListener("blur", dismissKeyboard);
+      window.addEventListener("pagehide", dismissKeyboard);
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) dismissKeyboard();
+      });
       button.addEventListener("click", () => {
         // If Android ignored the automatic show request, the next tap should
         // retry it rather than spending that user gesture on hiding nothing.
