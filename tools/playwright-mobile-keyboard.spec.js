@@ -189,3 +189,78 @@ for (const leave of ["settings", "outside tap", "window blur", "Tab key", "progr
     expect(await page.evaluate(pid=>window.__app.sessionManager.processByPid.has(pid),pid)).toBe(true);
   });
 }
+
+for (const leave of ["outside tap", "window blur", "none", "incomplete", "guest switch"]) {
+  test(`CEdit saves IME text correctly after ${leave}`, async ({page}) => {
+    await page.goto(pathToFileURL(path.resolve(__dirname, "../launcher.html")).href);
+    await page.waitForFunction(() => window.__app?.sessionManager?.processes.some(
+      p => /\/@TASKBAR$/i.test(p.displayPath) && p.displayReady));
+    const files = ["/tmp0/1/ime-target.txt", "/tmp0/1/ime-other.txt"];
+    const pids = await page.evaluate(async ({files, leave}) => {
+      const app = window.__app;
+      const pids = [];
+      for (const file of files.slice(0, leave === "guest switch" ? 2 : 1)) {
+        const created = app.browserFsRoot.mutationProvider(
+          "create-file", file, {data:new TextEncoder().encode("TAIL\r\n")});
+        if (created.errorCode !== 0) throw new Error("Cannot write fixture");
+        const editor = await app.sessionManager.launchPathAsync(
+          "/sys/DEVELOP/CEDIT", {activate:true,processArgs:file});
+        pids.push(editor.pid);
+      }
+      return pids;
+    }, {files, leave});
+    await page.waitForFunction(pids => pids.every(pid => {
+      const p = window.__app.sessionManager.processByPid.get(pid);
+      return p?.displayReady && p.emulator.buttons.length > 20;
+    }), pids);
+    await page.evaluate(pid => {
+      const m = window.__app.sessionManager;
+      m.setActiveProcess(m.processByPid.get(pid));
+    }, pids[0]);
+    const field = page.getByRole("textbox",{name:"Type in the active KolibriOS window"});
+    await page.getByRole("button",{name:"Show system keyboard"}).tap();
+    await expect(field).toBeFocused();
+    await field.evaluate((input, {leave, other}) => {
+      const text = "\u042f";
+      input.dispatchEvent(new CompositionEvent("compositionstart", {bubbles:true}));
+      input.value = "\u200b" + text;
+      if (leave !== "incomplete") {
+        input.dispatchEvent(new CompositionEvent("compositionend", {bubbles:true,data:text}));
+        input.dispatchEvent(new InputEvent("input", {bubbles:true,data:text,inputType:"insertText"}));
+      }
+      // Force focus changes before the deferred commit is allowed to run.
+      if (leave === "window blur") window.dispatchEvent(new Event("blur"));
+      else if (leave === "guest switch") {
+        const m = window.__app.sessionManager;
+        m.setActiveProcess(m.processByPid.get(other));
+      } else if (leave !== "none") {
+        document.querySelector(".navbar-brand").dispatchEvent(
+          new PointerEvent("pointerdown", {bubbles:true,pointerType:"touch"}));
+      }
+    }, {leave, other:pids[1]});
+    if (leave === "none") {
+      await expect(field).toHaveValue("\u200b");
+      await page.getByRole("button",{name:"Show system keyboard"}).tap();
+    }
+    await expect(field).not.toBeFocused();
+    for (const [index, pid] of pids.entries()) {
+      // Append a marker and save via the real editor, so the negative cases
+      // cannot pass merely because the original file was never written.
+      const save = await page.evaluate(pid => {
+        const m = window.__app.sessionManager;
+        const p = m.processByPid.get(pid);
+        m.setActiveProcess(p);
+        p.focusShell();
+        const r = p.shellEl.getBoundingClientRect();
+        return {x:r.x+84, y:r.y+62};
+      }, pid);
+      await page.keyboard.press("z");
+      await page.touchscreen.tap(save.x,save.y);
+      const commitsToTarget = index === 0 && !["incomplete", "guest switch"].includes(leave);
+      await expect.poll(() => page.evaluate(file => {
+        const bytes = window.__app.browserFsRoot.fileProvider(file);
+        return new TextDecoder("ibm866").decode(bytes);
+      }, files[index])).toBe((commitsToTarget ? "\u042fz" : "z")+"TAIL\r\n");
+    }
+  });
+}

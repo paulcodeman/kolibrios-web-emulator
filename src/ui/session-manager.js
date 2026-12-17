@@ -5688,17 +5688,21 @@
         }
       };
       const committedText = () => input.value.startsWith(anchor) ? input.value.slice(1) : input.value;
+      const flushComposition = () => {
+        if (pending === null) return;
+        const {timer, text} = pending;
+        pending = null;
+        clearTimeout(timer);
+        sendText(text ?? committedText());
+        reset();
+      };
       input.addEventListener("compositionstart", () => { composing = true; });
       input.addEventListener("compositionend", (event) => {
         composing = false;
-        clearTimeout(pending);
+        clearTimeout(pending?.timer);
         // Some IMEs finish composition before the last input event. Coalesce
         // both notifications into one commit rather than replaying the text.
-        pending = setTimeout(() => {
-          pending = null;
-          sendText(event.data ?? committedText());
-          reset();
-        }, 0);
+        pending = {text:event.data, timer:setTimeout(flushComposition, 0)};
       });
       input.addEventListener("beforeinput", (event) => {
         if (composing || event.isComposing || !event.cancelable) return;
@@ -5733,8 +5737,9 @@
       input.addEventListener("keyup", (event) => event.stopPropagation());
       input.addEventListener("blur", () => {
         button.setAttribute("aria-pressed", "false");
-        clearTimeout(pending);
-        pending = null;
+        // Preserve already committed text when blur beats the timer.
+        // send() still requires the original guest to be the active target.
+        flushComposition();
         composing = false;
         target = null;
         reset();
