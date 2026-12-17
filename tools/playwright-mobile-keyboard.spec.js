@@ -220,6 +220,12 @@ for (const leave of ["outside tap", "window blur", "none", "incomplete", "guest 
     const field = page.getByRole("textbox",{name:"Type in the active KolibriOS window"});
     await page.getByRole("button",{name:"Show system keyboard"}).tap();
     await expect(field).toBeFocused();
+    // Mark the buffer as modified before the transition. A dropped commit
+    // must not look like a passing test simply because Save had nothing to do.
+    await page.keyboard.insertText("z");
+    const waitForGuestKeys = pid => page.waitForFunction(pid =>
+      window.__app.sessionManager.processByPid.get(pid).emulator.keyBuffer.length === 0, pid);
+    await waitForGuestKeys(pids[0]);
     await field.evaluate((input, {leave, other}) => {
       const text = "\u042f";
       input.dispatchEvent(new CompositionEvent("compositionstart", {bubbles:true}));
@@ -244,8 +250,18 @@ for (const leave of ["outside tap", "window blur", "none", "incomplete", "guest 
     }
     await expect(field).not.toBeFocused();
     for (const [index, pid] of pids.entries()) {
-      // Append a marker and save via the real editor, so the negative cases
-      // cannot pass merely because the original file was never written.
+      if (index !== 0) {
+        await page.evaluate(pid => {
+          const m = window.__app.sessionManager;
+          m.setActiveProcess(m.processByPid.get(pid));
+        }, pid);
+        await page.getByRole("button",{name:"Show system keyboard"}).tap();
+        await expect(field).toBeFocused();
+        await page.keyboard.insertText("z");
+        await waitForGuestKeys(pid);
+        await page.getByRole("button",{name:"Show system keyboard"}).tap();
+      }
+      await waitForGuestKeys(pid);
       const save = await page.evaluate(pid => {
         const m = window.__app.sessionManager;
         const p = m.processByPid.get(pid);
@@ -254,13 +270,12 @@ for (const leave of ["outside tap", "window blur", "none", "incomplete", "guest 
         const r = p.shellEl.getBoundingClientRect();
         return {x:r.x+84, y:r.y+62};
       }, pid);
-      await page.keyboard.press("z");
       await page.touchscreen.tap(save.x,save.y);
       const commitsToTarget = index === 0 && !["incomplete", "guest switch"].includes(leave);
       await expect.poll(() => page.evaluate(file => {
         const bytes = window.__app.browserFsRoot.fileProvider(file);
         return new TextDecoder("ibm866").decode(bytes);
-      }, files[index])).toBe((commitsToTarget ? "\u042fz" : "z")+"TAIL\r\n");
+      }, files[index])).toBe("z"+(commitsToTarget ? "\u042f" : "")+"TAIL\r\n");
     }
   });
 }
