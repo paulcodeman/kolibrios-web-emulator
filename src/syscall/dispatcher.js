@@ -4169,12 +4169,12 @@
           return;
         }
         if (sub === 9) {
-          const ticks = Math.floor(this.readTimeCounter32() / 10) >>> 0;
+          const ticks = Math.floor(this.readSystemUptimeMs() / 10) >>> 0;
           this.writeReg(REG.EAX, ticks >>> 0);
           return;
         }
         if (sub === 10) {
-          const elapsedMs = BigInt(this.readTimeCounter32() >>> 0);
+          const elapsedMs = BigInt(this.readSystemUptimeMs());
           const ns = elapsedMs * 1000000n;
           this.writeReg(REG.EAX, Number(ns & 0xffffffffn) >>> 0);
           this.writeReg(REG.EDX, Number((ns >> 32n) & 0xffffffffn) >>> 0);

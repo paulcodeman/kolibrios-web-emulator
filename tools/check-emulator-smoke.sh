@@ -10,6 +10,7 @@ node tools/autotest-cedit-bundled.js
 node tools/autotest-mouse-event-buffer.js
 node tools/autotest-shared-address-space.js
 node tools/autotest-temp-file-write-slice.js
+node tools/autotest-time-counter.js
 node tools/autotest-speaker-play.js
 node tools/autotest-speaker-timing.js
 node tools/autotest-pcm-waveout.js

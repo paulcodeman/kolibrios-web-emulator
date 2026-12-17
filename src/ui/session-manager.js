@@ -2560,6 +2560,7 @@
 
   class SessionManager {
     constructor(app, workspaceEl) {
+      this.systemBootAtMs = this.getWallClockMs();
       this.app = app;
       this.workspaceEl = workspaceEl;
       this.viewportSize = null;
@@ -2701,6 +2702,7 @@
     }
 
     resetSystemState(options) {
+      this.systemBootAtMs = this.getWallClockMs();
       const opts = options || {};
       if (typeof this.cancelDesktopTouchCapture === "function") {
         this.cancelDesktopTouchCapture();

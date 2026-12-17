@@ -3581,6 +3581,7 @@ class Emulator {
     this.eventMask = 0x7;
     this.lastTimerEventAt = 0;
     this.tscBase = 0;
+    this.systemBootAtMs = this.getWallClockMs();
     this.heapState = createProcessHeap();
     this.addressSpaceMembers = null;
     this.stackBase = 0;
@@ -3842,6 +3843,7 @@ class Emulator {
     this.startupComputeMs = 0;
     this.hasPolledEvents = false;
     this.tscBase = 0;
+    this.systemBootAtMs = this.getWallClockMs();
     this.yieldRequested = false;
     this.yieldDelay = 0;
     this.yieldMode = "";

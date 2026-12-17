@@ -365,6 +365,7 @@ function rectOverlapArea(a, b) {
 
 class HeadlessUiHarness {
   constructor(options) {
+    this.systemBootAtMs = this.getWallClockMs();
     const opts = options || {};
     this.options = opts;
     this.rootDir = opts.rootDir || process.env.KOS_ROOT || "C:\\Users\\Paul\\Desktop\\Kem\\kolibri_root";
@@ -1511,6 +1512,7 @@ class HeadlessUiHarness {
   }
 
   clearCapture() {
+    this.systemBootAtMs = this.getWallClockMs();
     this.logs.length = 0;
     this.controlKeyMask = 0;
     this.lastSystemAction = 0;

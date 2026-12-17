@@ -208,6 +208,12 @@
         return (Date.now() - this.tscBase) >>> 0;
       },
 
+      readSystemUptimeMs() {
+        const session = this.hostSession;
+        const clock = session && Number.isFinite(session.systemBootAtMs) ? session : this;
+        return Math.max(0, Math.floor(clock.getWallClockMs() - clock.systemBootAtMs));
+      },
+
       getWallClockMs() {
         return (
           typeof performance !== "undefined" &&
